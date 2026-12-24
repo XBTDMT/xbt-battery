@@ -11,6 +11,10 @@ import Combine
 struct TopUpState: Codable, Equatable {
     let capturedLimit: Int
     let startedAt: Date
+    /// Restores that failed so far; 0 until one does. Persisted, so a relaunch carries the count on.
+    var revertAttempts: Int = 0
+    /// Why the failed restore was asked for, so a retry that lands can still say so.
+    var revertReason: String? = nil
 }
 
 /// Redman sweep item 5 — the schema-tolerant decoder (the SWEEP H2 pattern, `PauseCapture`). Both
@@ -18,7 +22,7 @@ struct TopUpState: Codable, Equatable {
 /// `encode` always wrote both. EVERY FIELD ADDED LATER must use `decodeIfPresent` with a default, or one
 /// new field makes every in-flight Top Up unreadable on upgrade. Unknown keys are ignored.
 extension TopUpState {
-    enum CodingKeys: String, CodingKey { case capturedLimit, startedAt }
+    enum CodingKeys: String, CodingKey { case capturedLimit, startedAt, revertAttempts, revertReason }
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -26,6 +30,8 @@ extension TopUpState {
         self.capturedLimit = try c.decode(Int.self, forKey: .capturedLimit)
         self.startedAt = try c.decode(Date.self, forKey: .startedAt)
         // TOLERANT — EVERY FIELD ADDED LATER must be decoded with `decodeIfPresent` and a default.
+        self.revertAttempts = try c.decodeIfPresent(Int.self, forKey: .revertAttempts) ?? 0
+        self.revertReason = try c.decodeIfPresent(String.self, forKey: .revertReason)
     }
 }
 
@@ -102,16 +108,28 @@ struct UserDefaultsTopUpStore: TopUpStoring {
 @MainActor
 final class TopUpController: ObservableObject {
     /// .starting = the initial Set 100 is in flight (watcher inert); .climbing = watching for full /
-    /// unplug / external change; .reverting = the pre-verified restore is in flight.
-    enum Phase: Equatable { case idle, starting, climbing, reverting }
+    /// unplug / external change; .reverting = the pre-verified restore is in flight; .revertPending = the
+    /// restore did not go through and waits to be tried again.
+    enum Phase: Equatable { case idle, starting, climbing, reverting, revertPending }
 
     /// The flow truth the watcher reads — SoC + on-AC (the display proxy: full = SoC ≥ 100 on AC).
-    struct Reading { let soc: Int?; let onAC: Bool }
+    /// `onAC` is nil when the power source was not read (QA round 1, T3): an unread source is neither
+    /// "unplugged" nor "on AC", so the watcher decides neither on it.
+    struct Reading { let soc: Int?; let onAC: Bool? }
 
-    @Published private(set) var phase: Phase = .idle
+    /// QA round 1, T2: a restore that gave up, for the notification observer. `sequence` makes two
+    /// give-ups on the same limit two distinct values.
+    struct RestoreGiveUp: Equatable { let limit: Int; let sequence: Int }
+
+    @Published private(set) var phase: Phase = .idle {
+        didSet { syncEngineFlag() }
+    }
     @Published private(set) var note: String?
     @Published private(set) var capturedLimit: Int?
     @Published private(set) var soc: Int?            // for the "Topping up — 87% → 100" row
+    /// QA round 1, T2: set when a restore gives up. The popover note is in memory only and is lost on
+    /// relaunch, so NotificationCoordinator posts it as a setup-problem notification.
+    @Published private(set) var lastRestoreGiveUp: RestoreGiveUp?
 
     private let engine: ChargeLimitEngine
     private let reading: () -> Reading
@@ -120,7 +138,30 @@ final class TopUpController: ObservableObject {
 
     /// A forgotten Top Up older than 12 h must not pin 100 forever (sec 1).
     static let ttl: TimeInterval = 12 * 3600
+    /// A failed restore is tried this many times in all, at least this far apart.
+    static let maxRevertAttempts = 3
+    static let revertRetryInterval: TimeInterval = 60
     private var startedAt: Date?
+    private var revertAttempts = 0
+    private var revertReason: String?
+    /// True while `resumeOnLaunch` is still judging the saved record: the watcher stays out, because the
+    /// limit may not have been read yet and an unread limit is not a change.
+    private var launchReadPending = false
+    /// True while an uninstall holds the controller: no watcher tick, and no restore Set.
+    private(set) var automationSuspended = false
+    /// In memory only: nil after a relaunch, so the first retry then does not wait.
+    private var lastRevertAttemptAt: Date?
+
+    /// QA round 1, T1 — DRAFT copy for the owner. After a completed uninstall the app may still be
+    /// running with the automation suspended; a Top Up then would set 100 that nothing reverts.
+    /// Also the App Intent's text for that refusal.
+    nonisolated static let suspendedRefusalNote = "Top Up is off — Battery is being uninstalled."
+    /// QA round 1, F3 — DRAFT copy for the owner.
+    private static let suspendedCancelNote = "Top Up can't be cancelled while Battery is being uninstalled."
+
+    private static func revertRetryNote(_ captured: Int) -> String {
+        "Top Up: couldn't set your limit back to \(captured)% yet — trying again."
+    }
 
     /// Final review F3: the unreadable-record note clears itself on the next successful USER Set (the
     /// user has now set a limit, which is what the note asks for). Armed only while that note is posted.
@@ -149,6 +190,9 @@ final class TopUpController: ObservableObject {
         self.reading = reading
         self.store = store
         self.now = now
+        // A saved record means the limit may still be a Top Up's 100 until `resumeOnLaunch` has looked,
+        // so Pause is refused from construction: the app builds this before its popover and menu.
+        if store.loadDetailed() != .none { engine.noteTopUp(inProgress: true) }
     }
 
     /// In-progress for the UI (the active pill replaces the Top Up button).
@@ -174,8 +218,18 @@ final class TopUpController: ObservableObject {
     @discardableResult
     func topUp() async -> StartOutcome {
         guard phase == .idle else { return .alreadyInProgress }
-        guard !engine.isPaused else { note = "Resume charging first"; return .refusedPaused }   // contradictory intents refused
-        guard case .known(let captured) = engine.limit else {
+        // Idle with the engine flag on is the launch window: `resumeOnLaunch` will resume the saved Top Up.
+        guard !engine.topUpInProgress else { return .alreadyInProgress }
+        // QA round 1, T1: suspended by an uninstall — no restore would ever run, so never raise to 100.
+        // After the guards above, so an owed restore's note is never overwritten.
+        guard !automationSuspended else { note = Self.suspendedRefusalNote; return .couldNotStart }
+        guard !engine.isPaused else { note = ChargeStatusStrings.topUpRefusedWhilePaused; return .refusedPaused }   // contradictory intents refused
+        // A record still saved here was never resolved. While the limit reads 100 (the old Top Up's) or is
+        // unknown, the record's baseline is the user's limit and is kept. Any other value was set since,
+        // and is what they want now.
+        let known: Int? = if case .known(let v) = engine.limit { v } else { nil }
+        let reused: Int? = known == nil || known == 100 ? store.loadDetailed().state?.capturedLimit : nil
+        guard let captured = reused ?? known else {
             note = "Top Up needs a known limit — open and let it read first"
             return .notReady
         }
@@ -198,6 +252,9 @@ final class TopUpController: ObservableObject {
         note = nil
         capturedLimit = captured
         startedAt = now()
+        revertAttempts = 0
+        revertReason = nil
+        lastRevertAttemptAt = nil
         soc = reading().soc
         store.save(TopUpState(capturedLimit: captured, startedAt: startedAt!))   // persist BEFORE the Set
 
@@ -209,28 +266,45 @@ final class TopUpController: ObservableObject {
         // value-compare that wrongly proceeds when the limit was ALREADY 100 and the Set failed.
         let outcome = await engine.userSetLimit(100)
         guard outcome.didWrite else {
-            finish(note: "Top Up couldn't start")   // the Set didn't take → abort, nothing to climb
+            // The Set didn't take → abort. A reused record stays: the limit may still be 100.
+            finish(note: "Top Up couldn't start", keepingRecord: reused != nil)
             return .couldNotStart
         }
         phase = .climbing
         return .started
     }
 
-    // MARK: - the watcher (driven by the app on every snapshot / limit change while active)
+    // MARK: - uninstall suspension
+
+    /// The saved record stays, so an aborted uninstall carries the Top Up on.
+    func suspendAutomation() { automationSuspended = true }
+    func resumeAutomation() {
+        automationSuspended = false
+        // The uninstall was aborted: what it made us say is no longer true.
+        if note == Self.suspendedRefusalNote || note == Self.suspendedCancelNote { note = nil }
+    }
+
+    // MARK: - the watcher (driven by the app on every snapshot / limit change / diagnostics read)
 
     func evaluate() async {
+        guard !launchReadPending, !automationSuspended else { return }
+        if phase == .revertPending {
+            await retryRevert()
+            return
+        }
         guard phase == .climbing else { return }
 
         // TTL: a forgotten Top Up cancels WITH a restore-attempt (pre-verified revert).
-        if let s = startedAt, now().timeIntervalSince(s) > Self.ttl {
+        if ttlExpired() {
             await revert(reason: "Top Up timed out — restoring your limit.")
             return
         }
         let r = reading()
         soc = r.soc
 
-        // Unplug mid-climb → cancel + immediate restore (never leave 100 dangling).
-        if !r.onAC {
+        // Unplug mid-climb → cancel + immediate restore (never leave 100 dangling). Only a READ
+        // "on battery" is an unplug (T3).
+        if r.onAC == false {
             await revert(reason: "Top Up ended — unplugged. Limit restored.")
             return
         }
@@ -239,22 +313,42 @@ final class TopUpController: ObservableObject {
             finish(note: "Top Up ended — the limit was changed.")
             return
         }
-        // Full (display proxy: SoC ≥ 100 on AC) → revert.
-        if (r.soc ?? 0) >= 100 {
+        // Full (display proxy: SoC ≥ 100 on AC) → revert. Needs a READ "on AC" (T3).
+        if r.onAC == true, (r.soc ?? 0) >= 100 {
             await revert(reason: nil)
         }
+    }
+
+    /// A restore is owed. A limit set by anyone since ends the wait at once, with no restore.
+    private func retryRevert() async {
+        soc = reading().soc
+        if case .known(let v) = engine.limit, v != 100 {
+            finish(note: "Top Up ended — the limit was changed.")
+            return
+        }
+        // `abs`: a clock set back must not hold the retry until the wall clock catches up.
+        if let last = lastRevertAttemptAt, abs(now().timeIntervalSince(last)) < Self.revertRetryInterval { return }
+        await revert(reason: revertReason)
     }
 
     // MARK: - cancel button (intent custody still ours → the full revert path incl. pre-verification)
 
     func cancel() async {
         guard phase == .climbing else { return }
-        await revert(reason: "Top Up cancelled. Limit restored.")
+        if !automationSuspended { await revert(reason: "Top Up cancelled. Limit restored.") }
+        // Refused by an uninstall, before or during the pre-revert read: say so.
+        if automationSuspended, phase == .climbing { note = Self.suspendedCancelNote }
     }
 
     // MARK: - relaunch resilience
 
     func resumeOnLaunch() async {
+        launchReadPending = true
+        // Every exit: an exit that never touched `phase` must still release.
+        defer {
+            launchReadPending = false
+            syncEngineFlag()
+        }
         let saved: TopUpState
         switch store.loadDetailed() {
         case .none:
@@ -288,11 +382,13 @@ final class TopUpController: ObservableObject {
         }
         capturedLimit = saved.capturedLimit
         startedAt = saved.startedAt
+        revertAttempts = saved.revertAttempts
+        revertReason = saved.revertReason
         soc = reading().soc
         phase = .climbing
 
         // TTL on launch → cancel-with-restore-attempt.
-        if now().timeIntervalSince(saved.startedAt) > Self.ttl {
+        if ttlExpired() {
             await revert(reason: "Top Up timed out — restoring your limit.")
             return
         }
@@ -325,16 +421,47 @@ final class TopUpController: ObservableObject {
             await revert(reason: "Top Up couldn't be confirmed after relaunch — restoring your limit.")
             return
         }
+        // A Cancel during the read above owns the record and the note from here.
+        guard phase == .climbing else { return }
         if current != 100 {
             finish(note: "Top Up ended — the limit was changed.")
+        } else if saved.revertAttempts > 0 {
+            // A restore was already owed.
+            phase = .revertPending
+            note = Self.revertRetryNote(saved.capturedLimit)
         }
         // else: stay .climbing; evaluate() resumes on the next tick.
     }
 
+    /// The 12 h TTL on the wall clock (QA round 1, T4). A clock set back makes the age negative; that
+    /// reads as "just started": the start moves to now, and is saved, so the TTL counts from here and
+    /// not from a moment the clock has not reached yet. A forward step is NOT shortened (no ruling).
+    private func ttlExpired() -> Bool {
+        guard let s = startedAt else { return false }
+        let n = now()
+        let age = n.timeIntervalSince(s)
+        if age < 0 {
+            startedAt = n
+            if let captured = capturedLimit {
+                store.save(TopUpState(capturedLimit: captured, startedAt: n,
+                                      revertAttempts: revertAttempts, revertReason: revertReason))
+            }
+            return false
+        }
+        return age > Self.ttl
+    }
+
+    /// For a launch that will not call `resumeOnLaunch` (setup not operational): nothing restores this
+    /// session, so Pause is not held. The record stays for the next launch.
+    func abandonLaunchResume() { syncEngineFlag() }
+
+    private func syncEngineFlag() { engine.noteTopUp(inProgress: phase != .idle) }
+
     // MARK: - revert (pre-verified — the pre-Resume pattern)
 
     private func revert(reason: String?) async {
-        guard phase == .climbing else { return }
+        guard phase == .climbing || phase == .revertPending else { return }
+        let entryPhase = phase
         phase = .reverting
         let captured = capturedLimit
 
@@ -345,6 +472,12 @@ final class TopUpController: ObservableObject {
         // .appliedUnconfirmed), which is strictly more accurate (it reflects whether the restore itself
         // was read-verified, not whether the pre-revert read was).
         await engine.sync(.verify)   // B5: the pre-revert precondition read — never rate-gated
+        // Suspended (perhaps during that read): a Set now could undo the uninstall's restore to 100.
+        // Back to where it was, with the record kept.
+        guard !automationSuspended else {
+            phase = entryPhase
+            return
+        }
         switch engine.limit {
         case .known(100):
             break                                      // intact (verified read OR custody == 100)
@@ -366,13 +499,35 @@ final class TopUpController: ObservableObject {
                 finish(note: base)                     // read-verified restore
             case .appliedUnconfirmed:
                 finish(note: base + " — read-back unavailable, confirmed by behavior")
-            case .issueFailed, .mismatch, .invalidTarget, .busy:
-                // A1: the restore did NOT go through — never claim it was restored.
-                finish(note: "Top Up: couldn't set your limit back to \(captured)% — set it manually.")
+            // A1: from here the restore did NOT go through — never claim it was restored.
+            case .issueFailed, .busy, .mismatch(observed: 100):
+                revertFailed(captured, reason: reason)
+            case .mismatch, .invalidTarget:
+                giveUp(captured)                       // another value took, or ours cannot be set
             }
         } else {
             finish(note: reason)
         }
+    }
+
+    /// The limit is still the Top Up's 100: keep the record and wait, up to `maxRevertAttempts`.
+    private func revertFailed(_ captured: Int, reason: String?) {
+        revertAttempts += 1
+        guard revertAttempts < Self.maxRevertAttempts, let startedAt else {
+            giveUp(captured)
+            return
+        }
+        revertReason = reason
+        store.save(TopUpState(capturedLimit: captured, startedAt: startedAt,
+                              revertAttempts: revertAttempts, revertReason: reason))
+        lastRevertAttemptAt = now()
+        phase = .revertPending
+        note = Self.revertRetryNote(captured)
+    }
+
+    private func giveUp(_ captured: Int) {
+        finish(note: "Top Up: couldn't set your limit back to \(captured)% — set it manually.")
+        lastRestoreGiveUp = RestoreGiveUp(limit: captured, sequence: (lastRestoreGiveUp?.sequence ?? 0) + 1)
     }
 
     /// F3: post the unreadable-record note and arm its one-shot clear on the next successful user Set.
@@ -392,11 +547,14 @@ final class TopUpController: ObservableObject {
             }
     }
 
-    private func finish(note: String?) {
+    private func finish(note: String?, keepingRecord: Bool = false) {
         phase = .idle
         capturedLimit = nil
         startedAt = nil
-        store.clear()
+        revertAttempts = 0
+        revertReason = nil
+        lastRevertAttemptAt = nil
+        if !keepingRecord { store.clear() }
         self.note = note
     }
 }

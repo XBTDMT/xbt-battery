@@ -70,4 +70,66 @@ final class NotificationPreferencesStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.lowBatteryThreshold, 15, "a written threshold persists across instances")
         XCTAssertEqual(reloaded.prefs.lowBatteryThreshold, 15)
     }
+
+    // MARK: - Device alert preferences (spec 33 §5)
+
+    func testDeviceDefaults() {
+        let (store, defaults, name) = freshStore()
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertTrue(store.deviceLowEnabled)
+        XCTAssertFalse(store.deviceChargingEnabled)
+        XCTAssertNil(store.deviceLowThreshold)
+        XCTAssertFalse(store.razerEnabled)
+    }
+
+    func testDeviceTogglesPersistUnderTheirKeys() {
+        let (store, defaults, name) = freshStore()
+        defer { defaults.removePersistentDomain(forName: name) }
+        store.deviceLowEnabled = false
+        store.deviceChargingEnabled = true
+        store.razerEnabled = true
+        let reloaded = NotificationPreferencesStore(defaults: defaults)
+        XCTAssertFalse(reloaded.deviceLowEnabled)
+        XCTAssertTrue(reloaded.deviceChargingEnabled)
+        XCTAssertTrue(reloaded.razerEnabled)
+        XCTAssertEqual(defaults.object(forKey: "notifications.device.low.v1") as? Bool, false)
+        XCTAssertEqual(defaults.object(forKey: "notifications.device.charging.v1") as? Bool, true)
+        XCTAssertEqual(defaults.object(forKey: "notifications.device.razer.v1") as? Bool, true)
+    }
+
+    func testDeviceThresholdRoundTripsAndClears() {
+        let (store, defaults, name) = freshStore()
+        defer { defaults.removePersistentDomain(forName: name) }
+        store.deviceLowThreshold = 15
+        XCTAssertEqual(store.deviceLowThreshold, 15)
+        XCTAssertEqual(defaults.object(forKey: "notifications.device.lowThreshold.v1") as? Int, 15)
+        store.deviceLowThreshold = nil
+        XCTAssertNil(store.deviceLowThreshold)
+        XCTAssertNil(defaults.object(forKey: "notifications.device.lowThreshold.v1"))
+    }
+
+    func testWrongTypedDeviceKeysReadAsDefaults() {
+        let (store, defaults, name) = freshStore()
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set("yes", forKey: "notifications.device.low.v1")
+        defaults.set("yes", forKey: "notifications.device.charging.v1")
+        defaults.set("x", forKey: "notifications.device.lowThreshold.v1")
+        defaults.set("yes", forKey: "notifications.device.razer.v1")
+        XCTAssertTrue(store.deviceLowEnabled)
+        XCTAssertFalse(store.deviceChargingEnabled)
+        XCTAssertNil(store.deviceLowThreshold)
+        XCTAssertFalse(store.razerEnabled)
+    }
+
+    func testDeviceAlertSettingsAssemblesTheStoredValues() {
+        let (store, defaults, name) = freshStore()
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertEqual(store.deviceAlertSettings,
+                       DeviceAlertSettings(lowEnabled: true, chargingEnabled: false, lowThreshold: nil))
+        store.deviceLowEnabled = false
+        store.deviceChargingEnabled = true
+        store.deviceLowThreshold = 15
+        XCTAssertEqual(store.deviceAlertSettings,
+                       DeviceAlertSettings(lowEnabled: false, chargingEnabled: true, lowThreshold: 15))
+    }
 }

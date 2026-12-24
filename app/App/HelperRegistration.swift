@@ -19,6 +19,58 @@ public protocol DaemonService: AnyObject {
     func unregister() throws
 }
 
+/// Who owns one path of the running bundle, and whether this user can write it. nil means the read
+/// failed: an unread path is neither root-owned nor read-only.
+public struct BundlePathCustody: Equatable, Sendable {
+    public let path: String
+    public let ownerUID: UInt32?
+    public let writableByUser: Bool?
+
+    public init(path: String, ownerUID: UInt32?, writableByUser: Bool?) {
+        self.path = path
+        self.ownerUID = ownerUID
+        self.writableByUser = writableByUser
+    }
+}
+
+/// Whether this copy of the app may register the root helper. launchd runs the helper from inside the
+/// bundle, so whatever can edit the bundle edits what runs as root.
+public enum RegistrationGate: Equatable, Sendable {
+    case permitted
+    /// A Debug build that would have been refused; carries the reason so it gets logged.
+    case permittedDebugOverride(String)
+    case refused(String)
+}
+
+/// The live reads behind `HelperRegistrar.registrationGate`: the paths that decide what launchd execs.
+enum BundleCustodyReader {
+    static func read(bundleURL: URL, helperName: String, plistName: String) -> [BundlePathCustody] {
+        [bundleURL,
+         bundleURL.appendingPathComponent("Contents"),
+         bundleURL.appendingPathComponent("Contents/MacOS"),
+         bundleURL.appendingPathComponent("Contents/MacOS/\(helperName)"),
+         bundleURL.appendingPathComponent("Contents/Library/LaunchDaemons/\(plistName)")]
+            .map { custody(of: $0.path) }
+    }
+
+    private static func custody(of path: String) -> BundlePathCustody {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: path)
+        return BundlePathCustody(path: path,
+                                 ownerUID: (attributes?[.ownerAccountID] as? NSNumber)?.uint32Value,
+                                 writableByUser: writable(path))
+    }
+
+    /// `access` failing is only a "no" when the error says the write itself is denied; any other error
+    /// (missing path, I/O) leaves the answer unread.
+    private static func writable(_ path: String) -> Bool? {
+        if access(path, W_OK) == 0 { return true }
+        switch errno {
+        case EACCES, EPERM, EROFS: return false
+        default:                   return nil
+        }
+    }
+}
+
 /// Honest, user-facing helper state — every state is visible/actionable (no silent no-ops).
 public enum HelperUIState: Equatable, Sendable {
     case enabled                // ready
@@ -27,6 +79,7 @@ public enum HelperUIState: Equatable, Sendable {
     case notFound               // packaging problem
     case needsManualReset       // macOS-26 fullPath-nil etc. survived a re-register → manual reset
     case signatureMismatch      // the bundled helper does NOT satisfy its codified DR (build/sign problem)
+    case untrustedLocation      // this bundle is not root-owned and read-only → no register, no recycle
 
     /// Honest guidance shown to the owner. Never claims success it can't confirm.
     public var guidance: String {
@@ -37,11 +90,42 @@ public enum HelperUIState: Equatable, Sendable {
         case .notFound:         return "Energy helper missing from the app bundle (packaging problem)."
         case .needsManualReset: return "Energy helper registration is stuck. Run `sudo sfltool resetbtm` and reboot, then reopen the app."
         case .signatureMismatch: return "The bundled energy helper's signature does not match the expected identity/team — rebuild and re-sign the app."
+        case .untrustedLocation: return "This copy of Battery isn't the installed one, so it won't set up the energy helper. Install Battery with scripts/install-release.sh and open it from Applications."
         }
     }
 
     /// Whether the app should open Login Items & Extensions to prompt approval.
     public var shouldOpenLoginItems: Bool { self == .requiresApproval }
+}
+
+/// QA round 1, D2: opening System Settings › Login Items on its own is behavioural, so it happens at
+/// most ONCE per app version while the helper waits for approval (an approval in between re-arms it). After that the in-app banner (the
+/// popover's helper line and Settings' "Open Login Items") carries the ask.
+public enum LoginItemsAutoOpen {
+    /// The version Login Items was last opened for, automatically. UserDefaults, the app's own domain.
+    public static let defaultsKey = "helper.loginItemsAutoOpenedForVersion"
+
+    /// Pure. An unread current version never opens: the record could not stop it repeating.
+    public static func shouldOpen(state: HelperUIState, currentVersion: String?, lastOpenedVersion: String?) -> Bool {
+        guard state.shouldOpenLoginItems, let currentVersion, !currentVersion.isEmpty else { return false }
+        return lastOpenedVersion != currentVersion
+    }
+
+    /// An approved helper spends the record: a later reset back to requiresApproval opens it once again.
+    public static func rearmIfEnabled(state: HelperUIState, defaults: UserDefaults) {
+        if state == .enabled { defaults.removeObject(forKey: defaultsKey) }
+    }
+
+    /// Decide and record in one step: true means "open it now", and the version is already written.
+    /// A stored value that is not a string reads as no record (it is the app's own key, so the next
+    /// write replaces it).
+    public static func claim(state: HelperUIState, currentVersion: String?, defaults: UserDefaults) -> Bool {
+        rearmIfEnabled(state: state, defaults: defaults)
+        let last = defaults.object(forKey: defaultsKey) as? String
+        guard shouldOpen(state: state, currentVersion: currentVersion, lastOpenedVersion: last) else { return false }
+        defaults.set(currentVersion, forKey: defaultsKey)
+        return true
+    }
 }
 
 /// sec-6b: whether to migrate away from an OLD (charge-era) helper registration.
@@ -51,6 +135,34 @@ public enum MigrationAction: Equatable, Sendable {
 }
 
 public enum HelperRegistrar {
+
+    /// Whether this is a Debug build, whose copy under `build/` belongs to the developer by design.
+    public static var isDebugBuild: Bool {
+        #if DEBUG
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    /// Pure: permit registration only when every path is read, root-owned and not writable by this
+    /// user. A Debug build turns a refusal into a logged override.
+    public static func registrationGate(_ entries: [BundlePathCustody], isDebugBuild: Bool) -> RegistrationGate {
+        guard let reason = refusal(entries) else { return .permitted }
+        return isDebugBuild ? .permittedDebugOverride(reason) : .refused(reason)
+    }
+
+    private static func refusal(_ entries: [BundlePathCustody]) -> String? {
+        if entries.isEmpty { return "couldn't read who owns the app bundle" }
+        if let e = entries.first(where: { $0.ownerUID == nil || $0.writableByUser == nil }) {
+            return "couldn't read who owns \(e.path)"
+        }
+        if let e = entries.first(where: { $0.ownerUID != 0 }) { return "\(e.path) isn't owned by root" }
+        if let e = entries.first(where: { $0.writableByUser == true }) {
+            return "\(e.path) can be changed without an admin password"
+        }
+        return nil
+    }
 
     /// Map a daemon status to the honest UI state.
     public static func uiState(for status: DaemonServiceStatus) -> HelperUIState {
@@ -104,12 +216,24 @@ public enum HelperRegistrar {
     /// "the DR validated against the SMAppService registration": refuse to register a mis-signed /
     /// wrong-identity helper), then detect + clean up the OLD helper (one-time notice + unregister),
     /// then register the fresh one. Handles old-present (upgrade) and old-absent (clean install).
+    /// R7: `registrationGate` is checked before all of it — a refused copy registers and unregisters
+    /// nothing. It has no default, so a caller cannot register from anywhere by forgetting it.
     @discardableResult
     public static func migrateAndRegister(old: DaemonService,
                                           new: DaemonService,
+                                          registrationGate: () -> RegistrationGate,
                                           validateNewBinary: () -> Bool = { true },
                                           onMigrationNotice: () -> Void,
                                           logger: (String) -> Void = { _ in }) -> HelperUIState {
+        switch registrationGate() {
+        case .permitted:
+            break
+        case .permittedDebugOverride(let reason):
+            logger("DEBUG build: registering the helper from a copy that is not root-owned — \(reason)")
+        case .refused(let reason):
+            logger("registration refused: \(reason)")
+            return .untrustedLocation
+        }
         guard validateNewBinary() else {
             logger("registration PREFLIGHT failed: the bundled helper does not satisfy its codified DR — refusing to register")
             return .signatureMismatch

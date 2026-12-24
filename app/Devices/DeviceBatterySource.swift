@@ -3,7 +3,8 @@ import Combine
 
 /// Sprint 4.H (#12): connected-device batteries. Best-effort by design — we show what macOS exposes
 /// and claim nothing more. iPhone/Watch battery is NOT exposed to a Mac → no rows (#30 parked).
-/// NO background polling, ever — fetched on Details-page open only.
+/// The one background read is the cheap in-process IOPS accessory read on the monitor tick (spec 33,
+/// `DeviceWatcher`); the heavy paths (the `ioreg` fallback through `ProcessProbe`) stay on-open only.
 ///
 /// Sprint 4.I: the THREE subprocess spawns per open (`pmset -g accps`, `ioreg -k BatteryPercent`,
 /// `system_profiler SPBluetoothDataType` — measured 0.43–0.55 s wall / ~0.18 s child CPU together)
@@ -60,6 +61,8 @@ struct DeviceBatteryComponent: Equatable {
     let label: String?
     let percent: Int
     let charging: Bool?
+    /// The accessory's own low line (IOPS `Low Warn Level`). nil = the source exposed none.
+    var lowWarnLevel: Int? = nil
 }
 
 struct DeviceBattery: Equatable, Identifiable {
@@ -214,13 +217,16 @@ enum DeviceMerge {
             guard let g = groups[key], let first = g.first else { return nil }
             let comps = g.enumerated()
                 .map { (i, s) in (i, DeviceBatteryComponent(label: partLabel(s.partID), percent: s.percent,
-                                                            charging: s.isCharging)) }
+                                                            charging: s.isCharging,
+                                                            lowWarnLevel: s.lowWarnLevel)) }
                 .sorted { a, b in
                     let (ra, rb) = (rank(a.1.label), rank(b.1.label))
                     return ra == rb ? a.0 < b.0 : ra < rb
                 }
                 .map { $0.1 }
-            return DeviceBattery(id: key, name: first.name,
+            // Coalesced parts carry different identifiers: take the smallest, so IOPS order never changes the id.
+            let id = g.compactMap(\.accessoryID).min() ?? key
+            return DeviceBattery(id: id, name: first.name,
                                  deviceClass: DeviceClass.classify(name: first.name, category: first.category),
                                  components: comps, address: nil, asOf: asOf)
         }

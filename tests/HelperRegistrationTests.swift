@@ -86,7 +86,7 @@ final class HelperRegistrationTests: XCTestCase {
         let new = MockDaemonService(.notRegistered)
         new.onRegister = { $0.statusValue = .requiresApproval }
         var noticeFired = false
-        let state = HelperRegistrar.migrateAndRegister(old: old, new: new, onMigrationNotice: { noticeFired = true })
+        let state = HelperRegistrar.migrateAndRegister(old: old, new: new, registrationGate: { .permitted }, onMigrationNotice: { noticeFired = true })
         XCTAssertTrue(noticeFired, "an upgrade with an old registration must fire the one-time notice")
         XCTAssertEqual(old.unregisterCount, 1, "the old SMC helper must be unregistered")
         XCTAssertEqual(state, .requiresApproval)
@@ -96,7 +96,7 @@ final class HelperRegistrationTests: XCTestCase {
         let new = MockDaemonService(.notRegistered)
         new.onRegister = { $0.statusValue = .enabled }
         var noticeFired = false
-        let state = HelperRegistrar.migrateAndRegister(old: old, new: new, onMigrationNotice: { noticeFired = true })
+        let state = HelperRegistrar.migrateAndRegister(old: old, new: new, registrationGate: { .permitted }, onMigrationNotice: { noticeFired = true })
         XCTAssertFalse(noticeFired, "a clean install must NOT fire the migration notice")
         XCTAssertEqual(old.unregisterCount, 0)
         XCTAssertEqual(state, .enabled)
@@ -107,7 +107,7 @@ final class HelperRegistrationTests: XCTestCase {
         old.unregisterError = MockError.boom         // the old-helper unregister fails…
         let new = MockDaemonService(.notRegistered)
         new.onRegister = { $0.statusValue = .requiresApproval }
-        let state = HelperRegistrar.migrateAndRegister(old: old, new: new, onMigrationNotice: {})
+        let state = HelperRegistrar.migrateAndRegister(old: old, new: new, registrationGate: { .permitted }, onMigrationNotice: {})
         XCTAssertEqual(new.registerCount, 1, "a throwing old-unregister must NOT abort fresh registration")
         XCTAssertEqual(state, .requiresApproval, "fresh registration still proceeds (the fresh identity stands alone)")
     }
@@ -120,10 +120,162 @@ final class HelperRegistrationTests: XCTestCase {
         var noticeFired = false
         let state = HelperRegistrar.migrateAndRegister(
             old: old, new: new,
+            registrationGate: { .permitted },
             validateNewBinary: { false },            // DR preflight FAILS (mis-signed helper)
             onMigrationNotice: { noticeFired = true })
         XCTAssertEqual(state, .signatureMismatch, "a DR-preflight failure must surface signatureMismatch")
         XCTAssertEqual(new.registerCount, 0, "must NOT register a helper that fails its codified DR")
         XCTAssertFalse(noticeFired, "must not run migration when refusing to register")
+    }
+
+    // MARK: R7 — register only from a root-owned, read-only bundle
+    private func entry(_ uid: UInt32?, _ w: Bool?) -> BundlePathCustody {
+        .init(path: "/A/Battery.app", ownerUID: uid, writableByUser: w)
+    }
+
+    func testGatePermitsRootOwnedReadOnly() {
+        XCTAssertEqual(HelperRegistrar.registrationGate([entry(0, false)], isDebugBuild: false), .permitted)
+    }
+    func testGateRefusesAUserCopy() {
+        XCTAssertEqual(HelperRegistrar.registrationGate([entry(0, false), entry(501, true)], isDebugBuild: false),
+                       .refused("/A/Battery.app isn't owned by root"))
+    }
+    func testGateRefusesRootOwnedButWritable() {
+        XCTAssertEqual(HelperRegistrar.registrationGate([entry(0, true)], isDebugBuild: false),
+                       .refused("/A/Battery.app can be changed without an admin password"))
+    }
+    func testGateRefusesUnreadCustody() {
+        let unread = RegistrationGate.refused("couldn't read who owns /A/Battery.app")
+        XCTAssertEqual(HelperRegistrar.registrationGate([entry(nil, false)], isDebugBuild: false), unread)
+        XCTAssertEqual(HelperRegistrar.registrationGate([entry(0, nil)], isDebugBuild: false), unread)
+        // Unread outranks a later, more specific refusal: the order is fixed.
+        XCTAssertEqual(HelperRegistrar.registrationGate([entry(501, true), entry(nil, false)], isDebugBuild: false), unread)
+    }
+    func testGateRefusesNoEntries() {
+        guard case .refused = HelperRegistrar.registrationGate([], isDebugBuild: false) else { return XCTFail() }
+    }
+    func testDebugOverridePermitsAndSaysWhy() {
+        XCTAssertEqual(HelperRegistrar.registrationGate([entry(501, true)], isDebugBuild: true),
+                       .permittedDebugOverride("/A/Battery.app isn't owned by root"))
+    }
+    func testDebugBuildOfAnInstalledCopyIsPlainlyPermitted() {
+        XCTAssertEqual(HelperRegistrar.registrationGate([entry(0, false)], isDebugBuild: true), .permitted)
+    }
+
+    func testRefusedGateRegistersAndUnregistersNothing() {
+        let old = MockDaemonService(.enabled)
+        let new = MockDaemonService(.notRegistered)
+        new.onRegister = { $0.statusValue = .enabled }
+        var noticeFired = false
+        var logged: [String] = []
+        let state = HelperRegistrar.migrateAndRegister(
+            old: old, new: new, registrationGate: { .refused("x") },
+            onMigrationNotice: { noticeFired = true }, logger: { logged.append($0) })
+        XCTAssertEqual(state, .untrustedLocation)
+        XCTAssertEqual(new.registerCount, 0)
+        XCTAssertEqual(new.unregisterCount, 0)
+        XCTAssertEqual(old.unregisterCount, 0)
+        XCTAssertFalse(noticeFired)
+        XCTAssertTrue(logged.contains { $0.contains("x") }, "the refusal reason is logged")
+    }
+
+    func testDebugOverrideRegistersAndLogsTheReason() {
+        let old = MockDaemonService(.notFound)
+        let new = MockDaemonService(.notRegistered)
+        new.onRegister = { $0.statusValue = .enabled }
+        var logged: [String] = []
+        let state = HelperRegistrar.migrateAndRegister(
+            old: old, new: new, registrationGate: { .permittedDebugOverride("why") },
+            onMigrationNotice: {}, logger: { logged.append($0) })
+        XCTAssertEqual(state, .enabled)
+        XCTAssertEqual(new.registerCount, 1)
+        XCTAssertTrue(logged.contains("DEBUG build: registering the helper from a copy that is not root-owned — why"))
+    }
+
+    // MARK: the reader, on a temp bundle this user owns
+
+    private func tempBundle(withPlist: Bool) throws -> URL {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("custody-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let app = root.appendingPathComponent("Battery.app")
+        let macOS = app.appendingPathComponent("Contents/MacOS")
+        let daemons = app.appendingPathComponent("Contents/Library/LaunchDaemons")
+        try fm.createDirectory(at: macOS, withIntermediateDirectories: true)
+        try fm.createDirectory(at: daemons, withIntermediateDirectories: true)
+        try Data().write(to: macOS.appendingPathComponent("helper"))
+        if withPlist { try Data().write(to: daemons.appendingPathComponent("EnergyHelper.plist")) }
+        return app
+    }
+
+    func testReaderOnATempUserBundleReadsUserOwnedAndWritable() throws {
+        let app = try tempBundle(withPlist: true)
+        let entries = BundleCustodyReader.read(bundleURL: app, helperName: "helper", plistName: "EnergyHelper.plist")
+        XCTAssertEqual(entries.map(\.path), [
+            app.path, app.path + "/Contents", app.path + "/Contents/MacOS",
+            app.path + "/Contents/MacOS/helper", app.path + "/Contents/Library/LaunchDaemons/EnergyHelper.plist",
+        ])
+        for e in entries {
+            XCTAssertEqual(e.ownerUID, getuid(), e.path)
+            XCTAssertEqual(e.writableByUser, true, e.path)
+        }
+        guard case .refused = HelperRegistrar.registrationGate(entries, isDebugBuild: false) else { return XCTFail() }
+    }
+
+    func testReaderLeavesAMissingPathUnread() throws {
+        let app = try tempBundle(withPlist: false)
+        let entries = BundleCustodyReader.read(bundleURL: app, helperName: "helper", plistName: "EnergyHelper.plist")
+        XCTAssertEqual(entries.count, 5)
+        XCTAssertNil(entries.last?.ownerUID)
+        XCTAssertNil(entries.last?.writableByUser)
+    }
+
+    func testUntrustedLocationGuidanceNamesTheInstaller() {
+        XCTAssertTrue(HelperUIState.untrustedLocation.guidance.contains("install-release.sh"))
+    }
+    // MARK: - QA round 1, D2: Login Items opens on its own at most once per version
+
+    func testLoginItemsAutoOpenDecision() {
+        XCTAssertTrue(LoginItemsAutoOpen.shouldOpen(state: .requiresApproval, currentVersion: "1.2", lastOpenedVersion: nil))
+        XCTAssertFalse(LoginItemsAutoOpen.shouldOpen(state: .requiresApproval, currentVersion: "1.2", lastOpenedVersion: "1.2"))
+        XCTAssertTrue(LoginItemsAutoOpen.shouldOpen(state: .requiresApproval, currentVersion: "1.3", lastOpenedVersion: "1.2"),
+                      "a new version asks once more")
+        XCTAssertFalse(LoginItemsAutoOpen.shouldOpen(state: .enabled, currentVersion: "1.2", lastOpenedVersion: nil))
+        XCTAssertFalse(LoginItemsAutoOpen.shouldOpen(state: .requiresApproval, currentVersion: nil, lastOpenedVersion: nil),
+                       "an unread version cannot be recorded, so it never opens")
+    }
+
+    func testLoginItemsAutoOpenClaimsOncePerVersion() {
+        let suite = "test.loginitems.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertTrue(LoginItemsAutoOpen.claim(state: .requiresApproval, currentVersion: "1.2", defaults: defaults))
+        for _ in 0..<3 {
+            XCTAssertFalse(LoginItemsAutoOpen.claim(state: .requiresApproval, currentVersion: "1.2", defaults: defaults),
+                           "every later launch of 1.2 relies on the banner")
+        }
+        XCTAssertTrue(LoginItemsAutoOpen.claim(state: .requiresApproval, currentVersion: "1.3", defaults: defaults))
+
+        defaults.set(42, forKey: LoginItemsAutoOpen.defaultsKey)   // not a string: no record
+        XCTAssertTrue(LoginItemsAutoOpen.claim(state: .requiresApproval, currentVersion: "1.3", defaults: defaults))
+        XCTAssertEqual(defaults.string(forKey: LoginItemsAutoOpen.defaultsKey), "1.3")
+    }
+
+    func testAnEnabledReadReArmsTheLoginItemsAutoOpen() {
+        let suite = "test.loginitems.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertTrue(LoginItemsAutoOpen.claim(state: .requiresApproval, currentVersion: "1.2", defaults: defaults))
+        XCTAssertFalse(LoginItemsAutoOpen.claim(state: .enabled, currentVersion: "1.2", defaults: defaults))
+        XCTAssertTrue(LoginItemsAutoOpen.claim(state: .requiresApproval, currentVersion: "1.2", defaults: defaults),
+                      "a reset after an approval opens Login Items once again")
+
+        // A read that happens after launch (the health model's refresh) re-arms too; other states do not.
+        for state in [HelperUIState.notRegistered, .notFound, .needsManualReset, .signatureMismatch, .untrustedLocation] {
+            LoginItemsAutoOpen.rearmIfEnabled(state: state, defaults: defaults)
+        }
+        XCTAssertFalse(LoginItemsAutoOpen.claim(state: .requiresApproval, currentVersion: "1.2", defaults: defaults))
+        LoginItemsAutoOpen.rearmIfEnabled(state: .enabled, defaults: defaults)
+        XCTAssertTrue(LoginItemsAutoOpen.claim(state: .requiresApproval, currentVersion: "1.2", defaults: defaults))
     }
 }

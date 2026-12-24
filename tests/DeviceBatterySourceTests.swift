@@ -330,6 +330,71 @@ final class DeviceBatterySourceTests: XCTestCase {
         XCTAssertFalse(result(exitCode: 1).cutShort)
     }
 
+    // MARK: - spec 33 §2: the accessory parse the notifications depend on
+
+    private func mouseDict(maxCapacity: Any? = 100, lowWarn: Any? = nil) -> [String: Any] {
+        var d: [String: Any] = ["Name": "Mouse", "Type": "Accessory Source", "Current Capacity": 40]
+        d["Max Capacity"] = maxCapacity
+        d["Low Warn Level"] = lowWarn
+        return d
+    }
+
+    private func iopsFixture(_ name: String) throws -> [[String: Any]] {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("fixtures/devices/\(name)")
+        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: url))
+        return try XCTUnwrap(json as? [[String: Any]])
+    }
+
+    func testMaxCapacityZeroDropsTheRow() {
+        XCTAssertTrue(DeviceParsers.parseAccessories([mouseDict(maxCapacity: 0)]).isEmpty)
+    }
+
+    func testMaxCapacityWrongTypeDropsTheRow() {
+        XCTAssertTrue(DeviceParsers.parseAccessories([mouseDict(maxCapacity: "100")]).isEmpty)
+    }
+
+    func testAbsentMaxCapacityStillReadsAsOneHundred() {
+        XCTAssertEqual(DeviceParsers.parseAccessories([mouseDict(maxCapacity: nil)]).first?.percent, 40)
+    }
+
+    func testMissingIsChargingStaysUnknown() {
+        let rows = DeviceParsers.parseAccessories([mouseDict()])
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertNil(rows.first?.isCharging)
+    }
+
+    func testLowWarnLevelReachesTheComponent() throws {
+        // the live AirPods Max capture carries "Low Warn Level": 20
+        let rows = DeviceParsers.parseAccessories(try iopsFixture("iops-bytype0-live.json"))
+        XCTAssertEqual(rows.first?.lowWarnLevel, 20)
+        let merged = DeviceMerge.merge(accessories: rows, ioreg: [], asOf: 0)
+        XCTAssertEqual(merged.first?.components.first?.lowWarnLevel, 20)
+    }
+
+    func testLowWarnLevelOutsideItsRangeIsUnknown() {
+        func level(_ raw: Any?) -> Int? {
+            DeviceParsers.parseAccessories([mouseDict(lowWarn: raw)]).first?.lowWarnLevel
+        }
+        XCTAssertEqual(level(5), 5)
+        XCTAssertEqual(level(50), 50)
+        XCTAssertNil(level(4))
+        XCTAssertNil(level(51))
+        XCTAssertNil(level("20"))
+        XCTAssertNil(level(nil))
+    }
+
+    func testMergedDeviceIDDoesNotDependOnPartOrder() {
+        func part(_ id: String, _ label: String) -> AccessoryPowerSource {
+            AccessoryPowerSource(name: "AirPods Pro", accessoryID: id, partID: label, category: "Headset",
+                                 percent: 50, isCharging: false, transport: "Bluetooth")
+        }
+        let parts = [part("C-case", "Case"), part("A-left", "Left"), part("B-right", "Right")]
+        for order in [parts, Array(parts.reversed()), [parts[2], parts[0], parts[1]]] {
+            XCTAssertEqual(DeviceMerge.merge(accessories: order, ioreg: [], asOf: 0).map(\.id), ["A-left"])
+        }
+    }
+
     // MARK: - staleness plumbing is unchanged
 
     func testStalenessNoteFollowsLastFetch() async {

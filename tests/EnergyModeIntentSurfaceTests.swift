@@ -98,6 +98,17 @@ final class EnergyModeIntentSurfaceTests: XCTestCase {
         XCTAssertEqual(setter.lastSource, EnergySource.battery.rawValue, "unplugged → the active source is battery")
     }
 
+    // QA round 2, C6: an unread power source is not "on battery".
+    func testAnUnreadPowerSourceRefusesWithoutASet() async {
+        let setter = MockEnergySetter()
+        let surface = EnergyModeIntentSurface(setter: setter, activeSource: { nil })
+        let r = await surface.setMode(EnergyModeValue.low.rawValue)
+        XCTAssertEqual(r, .powerSourceUnread)
+        XCTAssertEqual(setter.calls, 0, "no set on a guessed profile")
+        XCTAssertEqual(String(localized: EnergyModeIntentError.powerSourceUnread.localizedStringResource),
+                       "Battery couldn't read the power source — try again in a moment.")   // DRAFT copy
+    }
+
     func testSetterReceivesTheRequestedMode() async {
         let setter = MockEnergySetter()
         _ = await makeSurface(setter: setter).setMode(EnergyModeValue.high.rawValue)

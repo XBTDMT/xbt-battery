@@ -17,7 +17,7 @@ for and tested on one Mac — read *What it is not* before you build it.
 
 - **Not a download.** There is no Developer ID behind it, so there is no notarized app to download. You build it
   yourself with Xcode; the steps are below.
-- **Not widely tested.** Built and tested on one MacBook Pro (M4 Max) running macOS 26.6 through 27.2. The project's
+- **Not widely tested.** Built and tested on one MacBook Pro (M4 Max) running macOS 26.6 through 27.2; the unit tests also pass on 27.4. The project's
   deployment target is macOS 14, but nothing older than 26.6 has been run. Charge limiting needs macOS 26.4 or later;
   on older systems it is built to only monitor (untested).
 - **Not built on public APIs alone.** Several readings come from undocumented battery-registry keys and private
@@ -68,6 +68,13 @@ figure), cycles, the condition flag, hours at your limit and at 100%, low days, 
 and **Powered by this Mac**: the watts each USB-C port is supplying, measured by the Mac itself, and on battery what
 that costs you per hour. A short notice appears when something starts drawing power while you're on battery.
 
+**Notifications** — a Mac-style notification when your Mac's battery is low or full, and when a device runs low or starts
+charging (AirPods, a keyboard, a mouse), each with its own switch and threshold in Settings → Notifications. One extra,
+off by default: the battery of a Razer Basilisk Ultimate on its 2.4 GHz receiver, which macOS doesn't report. Turning it
+on asks for **Input Monitoring**, and macOS words that request as letting the app receive your keystrokes. Battery only
+sends the mouse's own read-only battery query and reads its reply; it never reads input. The reading feeds the
+notifications only, not the Devices tab.
+
 ![The Devices tab on battery, with three devices powered by the Mac](images/popover-devices.png)
 
 **Automation** — up to four daily charge-limit rules ("07:30 → 100%, 22:00 → 80%"), a sleep and wake schedule,
@@ -116,7 +123,7 @@ way to reach the battery controller:
 
 ## How it is tested
 
-- **2,291 unit tests**, logic only, no host app. Three of them read git history: one names a commit from the project's private history and
+- **2,525 unit tests**, logic only, no host app. Three of them read git history: one names a commit from the project's private history and
   always skips, and two skip unless the checkout has at least two commits (a ZIP download or a shallow clone has
   fewer). One more skips until `scripts/install-release.sh` has built and verified a Release app. Expect 0 failures.
 - **A clip gate.** `Battery --render-pages <dir>` renders every popover page with test data inside its real frame and
@@ -178,6 +185,7 @@ the scripts and the tests that pin it).
 | Voltage, current, capacities, health | the `AppleSmartBattery` registry entry | undocumented keys |
 | Watts out per USB-C port | `AppleSmartBattery` → `PowerOutDetails` | undocumented key |
 | Accessory batteries | `IOPSCopyPowerSourcesByType`, looked up at run time | exported, not in the SDK headers |
+| Razer mouse battery (opt-in) | an HID feature report to the receiver (`IOHIDDevice`), needs Input Monitoring | yes (the report format is Razer's, undocumented) |
 | iPhone battery | MobileDevice (the Finder link; needs *Trust This Computer*), and the Instant Hotspot beacon via Sharing | private frameworks |
 | Per-app energy | `proc_pid_rusage` energy counter, your own processes only | in the SDK, but `libproc.h` calls it a private interface |
 | Sustained energy impact | `powermetrics`, through the helper | yes (root) |
@@ -186,12 +194,14 @@ the scripts and the tests that pin it).
 
 ## Uninstall
 
-Settings → General → **Uninstall Battery…** sets the charge limit back to 100%, Energy Mode back to Automatic, clears
+Settings → General → **Uninstall Battery…** first checks that the helper is on and answering; if it isn't, it changes
+nothing and says how to turn it on. Then it sets the charge limit back to 100% (when the app ever set one), Energy Mode back to Automatic, clears
 the sleep and wake schedule, unregisters the helper and the login item, and removes the app's own settings and
 history. Then run `sudo scripts/uninstall-residue.sh` to remove the helper's root-owned folder in
 `/Library/Application Support/com.example.batteryapp` (it refuses while a repeating sleep/wake schedule is still set,
 and prints how to clear it), and move `/Applications/Battery.app` to the Trash; Finder asks for an admin password,
-because the installed copy is root-owned.
+because the installed copy is root-owned. If you turned on notifications or the Razer reading, you can also remove
+Battery from System Settings → Notifications and → Privacy & Security → Input Monitoring.
 
 ## Known issues
 

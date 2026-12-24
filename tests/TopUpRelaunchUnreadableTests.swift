@@ -270,6 +270,7 @@ final class TopUpRelaunchUnreadableTests: XCTestCase {
         await engine.sync(.popoverOpen)
         let store = StuckUnreadableTopUpStore()
         let c = controller(engine: engine, store: store)
+        c.abandonLaunchResume()   // past the launch window, where Top Up is held
         let outcome = await c.topUp()
         XCTAssertEqual(outcome, .couldNotStart)
         XCTAssertFalse(mock.invocationNames.contains("Battery Limit 100"), "the limit is not raised")
@@ -303,6 +304,7 @@ final class TopUpRelaunchUnreadableTests: XCTestCase {
             await engine.sync(.popoverOpen)
             let store = UserDefaultsTopUpStore(suiteName: suite)
             let c = controller(engine: engine, store: store)
+            c.abandonLaunchResume()   // past the launch window, where Top Up is held
             _ = await c.topUp()
             let aside = d.dictionaryRepresentation().keys.filter { $0.hasPrefix(topUpKey + ".unreadable.") }
             XCTAssertEqual(aside.first.flatMap { d.data(forKey: $0) }, topUpGarbage, "the old bytes are kept")

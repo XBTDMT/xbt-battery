@@ -52,7 +52,7 @@ enum CommandOutcome: Equatable, Sendable {
     case applied                      // written AND verified by the post-Set read-back
     case appliedUnconfirmed           // written; read-back unavailable (degraded), "as set", not verified
     case invalidTarget(Int)           // rejected: not a settable step
-    case busy                         // rejected: a command was already in flight
+    case busy                         // a command was in flight, or (pause only) a Top Up is
     case mismatch(observed: Int)      // Set ran but the verified read-back showed a different value
     case issueFailed(CommandStatus)   // shortcut missing/blocked/nonzero/launch (the status issueSet already raised)
 }
@@ -188,6 +188,12 @@ final class ChargeLimitEngine: ObservableObject {
 
     let confirm: BehaviorConfirm
 
+    /// True for every Top Up phase but idle, and at launch while a saved Top Up record is still
+    /// unresolved; `TopUpController` keeps it in step. While it is true the
+    /// limit is the Top Up's temporary 100, so `pause()` must not capture it as the one to restore.
+    /// NOT `@Published`: both surfaces read the controller's own phase.
+    private(set) var topUpInProgress = false
+
     /// B1: mirrors `setupFlow.state == .readyDegraded` (the app updates this; the same canonical signal
     /// popover L227 keys on, not a new heuristic). When true, a read-back-unavailable after a successful
     /// Set is the EXPECTED permanent-degraded case, so we show a calm transient "Limit set to N%" instead
@@ -277,6 +283,12 @@ final class ChargeLimitEngine: ObservableObject {
     /// The armed cadence driver for the shared poll loop (10 s armed / 60 s passive).
     var wantsFastPolling: Bool { confirm.isWindowArmed }
 
+    func noteTopUp(inProgress: Bool) {
+        topUpInProgress = inProgress
+        // The refusal is only true while a Top Up is.
+        if !inProgress, engineNote == ChargeStatusStrings.pauseRefusedDuringTopUp { engineNote = nil }
+    }
+
     // MARK: - user commands
 
     /// Set the limit to one of the sanctioned values (sec 3). `source` tags who asked — the issue
@@ -311,6 +323,11 @@ final class ChargeLimitEngine: ObservableObject {
     /// Pause Charging (sec 5): set min(95, highest step <= SoC); capture the absorbed limit.
     func pause() async -> CommandOutcome {
         guard !commandInFlight else { return .busy }
+        // Refused here, so no surface can capture the Top Up's 100 as the limit to restore.
+        guard !topUpInProgress else {
+            engineNote = ChargeStatusStrings.pauseRefusedDuringTopUp
+            return .busy
+        }
         commandInFlight = true
         defer { commandInFlight = false }
         lastCommandSource = .user

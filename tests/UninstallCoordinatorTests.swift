@@ -17,11 +17,17 @@ final class UninstallCoordinatorTests: XCTestCase {
 
     // MARK: the four new seams (all @MainActor — they wrap @MainActor engines)
 
-    final class MockSeams: LimitRestoring, EnergyRestoring, ScheduleClearing, AppResidueRemoving {
+    final class MockSeams: LimitRestoring, EnergyRestoring, ScheduleClearing, AppResidueRemoving,
+        AutomationQuiescing, HelperPreflighting {
         let log: OrderLog
         var limitOutcomes: [CommandOutcome]   // popped per restoreFullLimit call (default → .applied)
         var energyOK: Bool
         var scheduleOK: Bool
+        var limitReading: Int? = 100          // what the pre-unregister re-read returns
+        var restoreUnneeded = false           // U3: never set + setup known missing (a query, not logged)
+        var helperAnswersValue = true         // U2: the preflight round trip
+        var restoreUnneededAfterFirstAsk: Bool?   // F2: the setup state moves mid-run
+        var custodyAbsent = true                  // F2: false = a Set landed since step 1
         init(log: OrderLog, limitOutcomes: [CommandOutcome] = [.applied],
              energyOK: Bool = true, scheduleOK: Bool = true) {
             self.log = log; self.limitOutcomes = limitOutcomes
@@ -32,9 +38,18 @@ final class UninstallCoordinatorTests: XCTestCase {
             return limitOutcomes.isEmpty ? .applied : limitOutcomes.removeFirst()
         }
         func waitUntilIdle() async { log.record("waitIdle") }
+        func currentLimit() async -> Int? { log.record("readLimit"); return limitReading }
         func restoreAutomatic() async -> Bool { log.record("energy"); return energyOK }
         func clearRepeatingSchedule() async -> Bool { log.record("schedule"); return scheduleOK }
         func removeAppResidue() { log.record("residue") }
+        func quiesce() async { log.record("quiesce") }
+        func resume() { log.record("resume") }
+        func restoreIsUnneeded() -> Bool {
+            defer { if let next = restoreUnneededAfterFirstAsk { restoreUnneeded = next } }
+            return restoreUnneeded
+        }
+        func custodyStillAbsent() -> Bool { custodyAbsent }
+        func helperAnswers() async -> Bool { log.record("preflight"); return helperAnswersValue }
     }
 
     // MARK: the two reused existing seams (nonisolated protocols → plain mocks)
@@ -66,21 +81,49 @@ final class UninstallCoordinatorTests: XCTestCase {
         scheduleOK: Bool = true,
         primaryDaemonError: Error? = nil,
         legacyDaemonError: Error? = nil,
-        loginError: Error? = nil
+        loginError: Error? = nil,
+        limitReading: Int? = 100,
+        helperStatus: DaemonServiceStatus = .enabled,
+        helperAnswers: Bool = true,
+        restoreUnneeded: Bool = false,
+        restoreUnneededAfterFirstAsk: Bool? = nil,
+        custodyAbsent: Bool = true
     ) -> (UninstallCoordinator, OrderLog) {
         let log = OrderLog()
         let seams = MockSeams(log: log, limitOutcomes: limitOutcomes, energyOK: energyOK, scheduleOK: scheduleOK)
+        seams.limitReading = limitReading
+        seams.helperAnswersValue = helperAnswers
+        seams.restoreUnneeded = restoreUnneeded
+        seams.restoreUnneededAfterFirstAsk = restoreUnneededAfterFirstAsk
+        seams.custodyAbsent = custodyAbsent
+        let primary = MockDaemon(log: log, label: "daemon.primary", error: primaryDaemonError)
+        primary.statusValue = helperStatus
         let coord = UninstallCoordinator(
-            limit: seams, energy: seams, schedule: seams,
-            primaryDaemon: MockDaemon(log: log, label: "daemon.primary", error: primaryDaemonError),
+            automation: seams, limit: seams, energy: seams, schedule: seams,
+            primaryDaemon: primary,
             legacyDaemon: MockDaemon(log: log, label: "daemon.legacy", error: legacyDaemonError),
             loginItem: MockLogin(log: log, error: loginError),
-            residue: seams)
+            residue: seams, helper: seams)
         return (coord, log)
     }
 
     private func err(_ msg: String) -> Error {
         NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: msg])
+    }
+
+    // MARK: t0 — R5: the automation is quiesced before anything is restored
+
+    func testAutomationIsQuiescedBeforeTheFirstRestore() async {
+        let (coord, log) = makeCoordinator()
+        await coord.run()
+        XCTAssertEqual(log.calls.first, "quiesce")
+        XCTAssertFalse(log.calls.contains("resume"), "a completed uninstall leaves it stopped")
+    }
+
+    func testAnAbortedUninstallResumesTheAutomation() async {
+        let (coord, log) = makeCoordinator(energyOK: false)
+        await coord.run()
+        XCTAssertEqual(log.calls, ["quiesce", "preflight", "limit", "energy", "resume"])
     }
 
     // MARK: t1 — happy path runs all six steps strictly in order
@@ -89,7 +132,7 @@ final class UninstallCoordinatorTests: XCTestCase {
         let (coord, log) = makeCoordinator()
         await coord.run()
         XCTAssertEqual(log.calls,
-                       ["limit", "energy", "schedule", "daemon.primary", "daemon.legacy", "login", "residue"])
+                       ["quiesce", "preflight", "limit", "energy", "schedule", "readLimit", "daemon.primary", "daemon.legacy", "login", "residue"])
         XCTAssertEqual(coord.steps.map(\.status), Array(repeating: .done, count: 6))
         XCTAssertEqual(coord.terminal, .completed)
     }
@@ -99,7 +142,7 @@ final class UninstallCoordinatorTests: XCTestCase {
     func testLimitFailureAbortsBeforeAnyOtherStep() async {
         let (coord, log) = makeCoordinator(limitOutcomes: [.issueFailed(.error(.launchFailed))])
         await coord.run()
-        XCTAssertEqual(log.calls, ["limit"], "no energy/schedule/unregister call may follow a failed restore")
+        XCTAssertEqual(log.calls, ["quiesce", "preflight", "limit", "resume"], "no energy/schedule/unregister call may follow a failed restore")
         if case .failed(let reason) = coord.steps[0].status {
             XCTAssertFalse(reason.isEmpty, "the failed step carries a user-facing reason")
         } else { XCTFail("step 1 must be failed") }
@@ -112,7 +155,7 @@ final class UninstallCoordinatorTests: XCTestCase {
     func testLimitMismatchAborts() async {
         let (coord, log) = makeCoordinator(limitOutcomes: [.mismatch(observed: 80)])
         await coord.run()
-        XCTAssertEqual(log.calls, ["limit"])
+        XCTAssertEqual(log.calls, ["quiesce", "preflight", "limit", "resume"])
         if case .aborted(let step, _) = coord.terminal { XCTAssertEqual(step, 1) } else { XCTFail() }
     }
 
@@ -121,7 +164,7 @@ final class UninstallCoordinatorTests: XCTestCase {
     func testEnergyFailureAbortsBeforeScheduleAndUnregister() async {
         let (coord, log) = makeCoordinator(energyOK: false)
         await coord.run()
-        XCTAssertEqual(log.calls, ["limit", "energy"])
+        XCTAssertEqual(log.calls, ["quiesce", "preflight", "limit", "energy", "resume"])
         XCTAssertEqual(coord.steps[0].status, .done)
         if case .failed = coord.steps[1].status {} else { XCTFail("step 2 must be failed") }
         XCTAssertEqual(coord.steps[2...].map(\.status), Array(repeating: .pending, count: 4))
@@ -133,7 +176,7 @@ final class UninstallCoordinatorTests: XCTestCase {
     func testScheduleFailureAbortsBeforeUnregister() async {
         let (coord, log) = makeCoordinator(scheduleOK: false)
         await coord.run()
-        XCTAssertEqual(log.calls, ["limit", "energy", "schedule"])
+        XCTAssertEqual(log.calls, ["quiesce", "preflight", "limit", "energy", "schedule", "resume"])
         XCTAssertEqual(coord.steps[0].status, .done)
         XCTAssertEqual(coord.steps[1].status, .done)
         if case .failed = coord.steps[2].status {} else { XCTFail("step 3 must be failed") }
@@ -147,7 +190,7 @@ final class UninstallCoordinatorTests: XCTestCase {
         let (coord, log) = makeCoordinator(limitOutcomes: [.busy, .applied])
         await coord.run()
         XCTAssertEqual(log.calls,
-                       ["limit", "waitIdle", "limit", "energy", "schedule",
+                       ["quiesce", "preflight", "limit", "waitIdle", "limit", "energy", "schedule", "readLimit",
                         "daemon.primary", "daemon.legacy", "login", "residue"],
                        "one wait + one retry, then the full teardown")
         XCTAssertEqual(coord.steps[0].status, .done)
@@ -159,7 +202,7 @@ final class UninstallCoordinatorTests: XCTestCase {
     func testBusyRetryStillFailingAbortsWithoutSecondRetry() async {
         let (coord, log) = makeCoordinator(limitOutcomes: [.busy, .busy])
         await coord.run()
-        XCTAssertEqual(log.calls, ["limit", "waitIdle", "limit"], "exactly one retry — never a second")
+        XCTAssertEqual(log.calls, ["quiesce", "preflight", "limit", "waitIdle", "limit", "resume"], "exactly one retry — never a second")
         if case .aborted(let step, _) = coord.terminal { XCTAssertEqual(step, 1) } else { XCTFail() }
     }
 
@@ -169,7 +212,7 @@ final class UninstallCoordinatorTests: XCTestCase {
         let (coord, log) = makeCoordinator(legacyDaemonError: err("legacy gone"))
         await coord.run()
         XCTAssertEqual(log.calls,
-                       ["limit", "energy", "schedule", "daemon.primary", "daemon.legacy", "login", "residue"],
+                       ["quiesce", "preflight", "limit", "energy", "schedule", "readLimit", "daemon.primary", "daemon.legacy", "login", "residue"],
                        "the legacy error must not stop login/residue")
         XCTAssertEqual(coord.steps[3].status, .done, "step 4 succeeds on the primary; the legacy error is best-effort")
         XCTAssertEqual(coord.terminal, .completed)
@@ -181,7 +224,7 @@ final class UninstallCoordinatorTests: XCTestCase {
         let (coord, log) = makeCoordinator(primaryDaemonError: err("smappservice denied"))
         await coord.run()
         XCTAssertEqual(log.calls,
-                       ["limit", "energy", "schedule", "daemon.primary", "daemon.legacy", "login", "residue"])
+                       ["quiesce", "preflight", "limit", "energy", "schedule", "readLimit", "daemon.primary", "daemon.legacy", "login", "residue"])
         if case .failed = coord.steps[3].status {} else { XCTFail("step 4 must record the primary failure") }
         XCTAssertEqual(coord.steps[4].status, .done, "login still unregisters")
         XCTAssertEqual(coord.steps[5].status, .done, "residue still removed")
@@ -194,7 +237,7 @@ final class UninstallCoordinatorTests: XCTestCase {
         let (coord, log) = makeCoordinator(loginError: err("login denied"))
         await coord.run()
         XCTAssertEqual(log.calls,
-                       ["limit", "energy", "schedule", "daemon.primary", "daemon.legacy", "login", "residue"])
+                       ["quiesce", "preflight", "limit", "energy", "schedule", "readLimit", "daemon.primary", "daemon.legacy", "login", "residue"])
         if case .failed = coord.steps[4].status {} else { XCTFail("step 5 records the login failure") }
         XCTAssertEqual(coord.steps[5].status, .done, "residue still removed after a login-unregister failure")
         XCTAssertEqual(coord.terminal, .completed)
@@ -248,9 +291,33 @@ final class UninstallCoordinatorTests: XCTestCase {
         let (coord, log) = makeCoordinator(limitOutcomes: [.appliedUnconfirmed])
         await coord.run()
         XCTAssertEqual(log.calls,
-                       ["limit", "energy", "schedule", "daemon.primary", "daemon.legacy", "login", "residue"])
+                       ["quiesce", "preflight", "limit", "energy", "schedule", "readLimit", "daemon.primary", "daemon.legacy", "login", "residue"])
         XCTAssertEqual(coord.steps[0].status, .done)
         XCTAssertEqual(coord.terminal, .completed)
+    }
+
+    // MARK: t9b — the limit is re-read before the unregister (a Set can land during steps 1–3)
+
+    func testALimitLoweredDuringTheRunIsRestoredBeforeUnregister() async {
+        let (coord, log) = makeCoordinator(limitReading: 80)
+        await coord.run()
+        XCTAssertEqual(log.calls,
+                       ["quiesce", "preflight", "limit", "energy", "schedule", "readLimit", "limit",
+                        "daemon.primary", "daemon.legacy", "login", "residue"])
+        XCTAssertEqual(coord.terminal, .completed)
+    }
+
+    func testAFailedReRestoreAbortsBeforeUnregister() async {
+        for reading in [80, nil] as [Int?] {
+            let (coord, log) = makeCoordinator(limitOutcomes: [.applied, .mismatch(observed: 80)],
+                                               limitReading: reading)
+            await coord.run()
+            XCTAssertEqual(log.calls,
+                           ["quiesce", "preflight", "limit", "energy", "schedule", "readLimit", "limit", "resume"])
+            if case .failed = coord.steps[0].status {} else { XCTFail("the limit step must say it failed") }
+            XCTAssertEqual(coord.steps[3...].map(\.status), Array(repeating: .pending, count: 3))
+            if case .aborted(let step, _) = coord.terminal { XCTAssertEqual(step, 1) } else { XCTFail() }
+        }
     }
 
     // MARK: t10 — the manual-residue checklist copy for the pmset-repeat item is pinned
@@ -290,5 +357,72 @@ final class UninstallCoordinatorTests: XCTestCase {
         XCTAssertFalse(reason.contains("still stops it"),
                        "the retired wording implied removal was sufficient — it is not")
         XCTAssertEqual(coord.terminal, .completed, "a step-4 failure still never aborts the teardown")
+    }
+    // MARK: t12 — QA round 1, U2: the helper preflight runs before any Set
+
+    func testHelperNotEnabledAbortsBeforeAnySet() async {
+        for status in [DaemonServiceStatus.requiresApproval, .notRegistered, .notFound] {
+            let (coord, log) = makeCoordinator(helperStatus: status)
+            await coord.run()
+            XCTAssertEqual(log.calls, ["quiesce", "resume"],
+                           "\(status): no Set, no ping and no teardown without an enabled helper")
+            XCTAssertEqual(coord.steps[0].status, .pending, "nothing was set")
+            XCTAssertEqual(coord.steps[1].status, .failed(UninstallCoordinator.helperNotEnabledReason))
+            XCTAssertEqual(coord.terminal,
+                           .aborted(step: 2, reason: UninstallCoordinator.helperNotEnabledReason))
+        }
+    }
+
+    func testHelperNotAnsweringAbortsBeforeAnySet() async {
+        let (coord, log) = makeCoordinator(helperAnswers: false)
+        await coord.run()
+        XCTAssertEqual(log.calls, ["quiesce", "preflight", "resume"])
+        XCTAssertEqual(coord.steps[0].status, .pending, "nothing was set")
+        XCTAssertEqual(coord.steps[2...].map(\.status), Array(repeating: .pending, count: 4))
+        XCTAssertEqual(coord.terminal,
+                       .aborted(step: 2, reason: UninstallCoordinator.helperNotAnsweringReason))
+    }
+
+    // MARK: t13 — QA round 1, U3: monitoring only — no limit to restore
+
+    func testNeverSetAndNotSetUpSkipsTheLimitRestore() async {
+        let (coord, log) = makeCoordinator(restoreUnneeded: true)
+        await coord.run()
+        XCTAssertEqual(log.calls,
+                       ["quiesce", "preflight", "energy", "schedule", "daemon.primary", "daemon.legacy", "login", "residue"],
+                       "no Set and no re-read for a limit the app never changed")
+        XCTAssertEqual(coord.steps.map(\.status), Array(repeating: .done, count: 6))
+        XCTAssertEqual(coord.steps.map(\.title), UninstallCoordinator.stepTitles)
+        XCTAssertEqual(coord.terminal, .completed)
+    }
+
+    func testTheReReadKeepsStepOnesAnswerWhenTheSetupStateMovesMidRun() async {
+        let (coord, log) = makeCoordinator(restoreUnneeded: true, restoreUnneededAfterFirstAsk: false)
+        await coord.run()
+        XCTAssertFalse(log.calls.contains("readLimit"), "step 1 skipped and nothing was set since: no re-read")
+        XCTAssertFalse(log.calls.contains("limit"))
+        XCTAssertEqual(coord.terminal, .completed)
+    }
+
+    func testASetThatLandedAfterTheSkipBringsTheReReadBack() async {
+        let (coord, log) = makeCoordinator(restoreUnneeded: true, custodyAbsent: false)
+        await coord.run()
+        XCTAssertTrue(log.calls.contains("readLimit"))
+        XCTAssertEqual(coord.terminal, .completed)
+    }
+
+    func testTheLimitSkipNeedsBothHalvesKnown() {
+        let custody = LastSetCustody(value: 80, at: Date(timeIntervalSince1970: 0))
+        let missing = SetupFlow.SetupState.missing(["Battery Limit 100"])
+        XCTAssertTrue(LiveLimitRestoring.restoreIsUnneeded(custody: nil, custodyUnreadable: false, setup: missing))
+        XCTAssertFalse(LiveLimitRestoring.restoreIsUnneeded(custody: custody, custodyUnreadable: false, setup: missing),
+                       "the app set a limit: restore it")
+        XCTAssertFalse(LiveLimitRestoring.restoreIsUnneeded(custody: nil, custodyUnreadable: true, setup: missing),
+                       "an unreadable custody is not \"never set\"")
+        for setup in [SetupFlow.SetupState.ready, .readyDegraded, .unknown, .listUnavailable(.failure),
+                      .listUnavailable(.automationBlocked), .listUnavailable(.binaryAbsent)] {
+            XCTAssertFalse(LiveLimitRestoring.restoreIsUnneeded(custody: nil, custodyUnreadable: false, setup: setup),
+                           "\(setup) is operational or undetermined: restore as before")
+        }
     }
 }

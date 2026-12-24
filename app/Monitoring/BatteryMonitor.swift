@@ -84,6 +84,10 @@ final class BatteryMonitor: ObservableObject {
     /// Fired when the diagnostics read returns nil (sec 6 telemetry-read-failure surface).
     var onDiagnosticsReadFailure: (() -> Void)?
 
+    /// Spec 33 §1: fired after each poll and each debounced power-source event, so the device watcher
+    /// rides this loop instead of running a timer of its own.
+    var onTick: (() -> Void)?
+
     /// spec 31 §2.2 (G-2, G-4): the MULTI-subscriber tap, beside the single-slot pipeline tap above (owned
     /// by the charge pipeline, inside the support gate, and unchanged). Each subscriber is called
     /// synchronously, in registration order, from `refreshDiagnostics` on EVERY read — `start()`, the poll
@@ -203,6 +207,7 @@ final class BatteryMonitor: ObservableObject {
         let sourceBefore = latestLive?.powerSource
         eventSample()
         if latestLive?.powerSource != sourceBefore { scheduleSettleFollowUps() }
+        onTick?()
     }
 
     /// 2.E: after the T+0 `eventSample()`, re-read the settling hardware on bounded one-shots
@@ -268,6 +273,7 @@ final class BatteryMonitor: ObservableObject {
             self?.refreshDiagnostics()
             self?.refreshEnergyMode()   // #2-glyph: self-heal the glyph tint if an LPM notification was missed
             self?.refreshPerSourceModes()   // Phase 4: keep the inactive-source mode fresh on the poll cadence (gated)
+            self?.onTick?()
         }
     }
 

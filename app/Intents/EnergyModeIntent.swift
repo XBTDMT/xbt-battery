@@ -51,6 +51,7 @@ enum EnergyModeIntentError: Swift.Error, CustomLocalizedStringResourceConvertibl
     case helperUnreachable
     case busy
     case rejected(String)   // the requested mode label, e.g. "High Power"
+    case powerSourceUnread
     case invalidRequest
 
     var localizedStringResource: LocalizedStringResource {
@@ -61,6 +62,9 @@ enum EnergyModeIntentError: Swift.Error, CustomLocalizedStringResourceConvertibl
             return "Another energy-mode change is in progress. Try again in a moment."
         case .rejected(let label):
             return "This Mac couldn't switch to \(label)."
+        case .powerSourceUnread:
+            // DRAFT copy for the owner.
+            return "Battery couldn't read the power source — try again in a moment."
         case .invalidRequest:
             return "That request wasn't valid."
         }
@@ -112,6 +116,8 @@ struct EnergyModeIntent: AppIntent, ForegroundContinuableIntent {
             throw EnergyModeIntentError.busy
         case .rejected:
             throw EnergyModeIntentError.rejected(mode.displayLabel)
+        case .powerSourceUnread:
+            throw EnergyModeIntentError.powerSourceUnread
         case .invalidRequest:
             throw EnergyModeIntentError.invalidRequest
         }

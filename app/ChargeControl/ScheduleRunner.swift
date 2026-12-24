@@ -219,6 +219,8 @@ final class ScheduleRunner: ObservableObject {
     private var deferring: (occurrence: FiredOccurrence, since: Date)?
     private var cancellable: AnyCancellable?
     private var started = false
+    /// True while an uninstall holds the runner: no recompute, and no queued Set goes out.
+    private(set) var automationSuspended = false
     /// Whether the pacer timer is currently running — `syncPacer` is edge-triggered off this.
     private var pacing = false
 
@@ -338,6 +340,17 @@ final class ScheduleRunner: ObservableObject {
         pacing = false
         cancellable = nil
         started = false
+    }
+
+    /// Uninstall: stop, and stay stopped whatever still calls `recompute` (wake, clock change, an edit).
+    func suspendAutomation() {
+        automationSuspended = true
+        stop()
+    }
+
+    func resumeAutomation() {
+        automationSuspended = false
+        start()
     }
 
     /// B-arc B3: the pacer only runs when it can actually do something — an enabled schedule holding at
@@ -510,6 +523,7 @@ final class ScheduleRunner: ObservableObject {
     // MARK: - the recompute core
 
     func recompute(_ reason: RecomputeReason) {
+        guard !automationSuspended else { return }
         guard config.enabled else { setTransientNote(nil); return }
         guard isSetupReady() else { setTransientNote("Schedule paused — setup required"); return }   // sec 4
         // Pause is an explicit user intent — triggers suspend with a note (sec 3).
@@ -612,6 +626,12 @@ final class ScheduleRunner: ObservableObject {
         store.saveFired(fired)
         let target = rule.limit
         Task { @MainActor in
+            // Uninstall may have suspended the runner since this was queued: no Set, and the occurrence
+            // is not consumed, so a resume fires it.
+            guard !automationSuspended else {
+                fired.remove(occurrence); store.saveFired(fired)
+                return
+            }
             let outcome = await engine.userSetLimit(target, source: .schedule)
             finishScheduledSet(occurrence: occurrence, target: target, outcome: outcome)
         }

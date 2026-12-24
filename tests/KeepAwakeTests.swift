@@ -408,6 +408,27 @@ final class KeepAwakeTests: XCTestCase {
         XCTAssertFalse(c.isOn)
     }
 
+    // MARK: - QA round 2, C1: an unread power source is not an unplug
+
+    func testAnUnreadPowerSourceDoesNotEndAWhileOnACSession() {
+        let (c, a, _, _) = makeController()
+        c.enable(scope: .system, duration: .whileOnAC)
+        c.powerSourceChanged(onAC: true)
+        c.powerSourceChanged(onAC: nil)
+        XCTAssertTrue(c.isOn)
+        XCTAssertEqual(a.activeKinds, [.systemIdle])
+        XCTAssertNil(c.lastEnd)
+    }
+
+    func testAnUnreadPowerSourceDoesNotFireTheBatteryFloor() {
+        let (c, a, _, _) = makeController()
+        c.enable(scope: .system, duration: .indefinite)
+        c.batteryLevelChanged(percent: 4, onAC: nil)
+        XCTAssertTrue(c.isOn)
+        XCTAssertEqual(a.activeKinds, [.systemIdle])
+        XCTAssertNil(c.lastEnd)
+    }
+
     func testUnplugDoesNotReleaseANonACSession() {
         let (c, a, _, _) = makeController()
         c.enable(scope: .system, duration: .indefinite)

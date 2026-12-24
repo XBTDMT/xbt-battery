@@ -15,6 +15,11 @@ enum AutomationPageModel {
         return "next \(next.timeLabel) → \(next.limit)% · \(rules)"
     }
 
+    /// VoiceOver reads the header line's arrow as "right arrow", so say "to".
+    static func headerAccessibilityLabel(_ line: String) -> String {
+        line.replacingOccurrences(of: " → ", with: " to ")
+    }
+
     // MARK: - timeline (a 5 pt track for the local day; fractions are 0…1 across 00:00…24:00)
 
     struct Timeline: Equatable {
@@ -154,6 +159,12 @@ enum AutomationPageModel {
             case .limit(let r): "Limit → \(r.limit)%"
             }
         }
+    }
+
+    /// QA round 1, H4: VoiceOver reads the title's arrow as "right arrow", so say "limit to".
+    static func rowAccessibilityLabel(time: String, title: String, caption: String) -> String {
+        let spoken = title.replacingOccurrences(of: "Limit → ", with: "limit to ")
+        return "\(time), \(spoken)\(caption.isEmpty ? "" : ", \(caption)")"
     }
 
     /// Rows sorted by time — wake · limit rules · sleep (the mock's order is purely chronological).

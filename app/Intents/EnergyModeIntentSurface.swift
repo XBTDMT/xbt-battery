@@ -44,20 +44,21 @@ final class EnergyModeIntentSurface {
         case helperUnreachable   // .failure(.unreachable): approve the helper in System Settings
         case busy                // .failure(.helperError(serializedDropToken)): a set is already in flight
         case rejected            // .failure(.helperError(otherToken)): the helper rejected the set
+        case powerSourceUnread   // the power source did not read: no set, rather than a guess at the profile
         case invalidRequest      // EnergyModeCommand.validate(mode:source:) == nil — defense-in-depth + hang guard
     }
 
     private let setter: any EnergyModeSetting
-    /// Resolve the ACTIVE source LIVE at perform time (spec §2 SCOPE): the picker's
+    /// Resolve the ACTIVE source LIVE at perform time (nil = unread, so no set) (spec §2 SCOPE): the picker's
     /// `(powerSource == .ac) ? .charger : .battery`. The intent writes THIS single per-source scope.
-    private let activeSource: @MainActor () -> EnergySource
+    private let activeSource: @MainActor () -> EnergySource?
 
     /// #29 D-5: fired on a successful intent set with the friendly applied-mode name, so the AppDelegate
     /// can show the HUD ("Energy mode set to X"). nil in tests / when no HUD is wired (an additive hook —
     /// the set path is unchanged).
     var onApplied: (@MainActor (String) -> Void)?
 
-    init(setter: any EnergyModeSetting, activeSource: @escaping @MainActor () -> EnergySource) {
+    init(setter: any EnergyModeSetting, activeSource: @escaping @MainActor () -> EnergySource?) {
         self.setter = setter
         self.activeSource = activeSource
     }
@@ -67,7 +68,7 @@ final class EnergyModeIntentSurface {
     /// into an async result.
     func setMode(_ mode: Int) async -> SetModeResult {
         // Resolve the active per-source scope LIVE, once, so validate + the set agree on the scope.
-        let source = activeSource()
+        guard let source = activeSource() else { return .powerSourceUnread }
         // HANG FIX (spec §2): EnergyModeController.setMode fires its completion on EVERY path EXCEPT the
         // validate guard (mode/source out of {0,1,2}), which sets lastError and returns WITHOUT firing — a
         // naïve withCheckedContinuation over that path would hang forever. So validate HERE first and return

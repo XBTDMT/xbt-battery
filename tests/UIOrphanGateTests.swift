@@ -153,6 +153,59 @@ final class UIOrphanGateTests: XCTestCase {
                       "`soc` is the canonical unswept case and must be named.\n\(r.output)")
     }
 
+    // MARK: - QA round 1, Q1: file-scoped allowlist entries
+
+    /// Two files declare the same UI-facing name; neither has a reader.
+    private func twoDeclarations() throws -> URL {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("ui-orphan-scoped-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for type in ["Alpha", "Beta"] {
+            try """
+            import Combine
+            @MainActor final class \(type): ObservableObject {
+                @Published private(set) var widgetGuidance: String?
+            }
+            """.write(to: dir.appendingPathComponent("\(type).swift"), atomically: true, encoding: .utf8)
+        }
+        return dir
+    }
+
+    private func gate(_ dir: URL, allowing entries: String) throws -> (status: Int32, output: String) {
+        let allow = dir.appendingPathComponent("allow.txt")
+        try entries.write(to: allow, atomically: true, encoding: .utf8)
+        return runGate([dir.path, allow.path])
+    }
+
+    func testAFileScopedEntryCoversOnlyThatFilesDeclaration() throws {
+        let dir = try twoDeclarations()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let one = try gate(dir, allowing: "Alpha.swift:widgetGuidance  # parked\n")
+        XCTAssertNotEqual(one.status, 0, "Beta's declaration is not covered.\n\(one.output)")
+        XCTAssertTrue(one.output.contains("1 orphan(s), 0 stale"), one.output)
+
+        let both = try gate(dir, allowing: "Alpha.swift:widgetGuidance  # a\nBeta.swift:widgetGuidance  # b\n")
+        XCTAssertEqual(both.status, 0, both.output)
+        XCTAssertFalse(both.output.contains("WARNING"), both.output)
+    }
+
+    func testABareEntryStillCoversEveryDeclarationButWarns() throws {
+        let dir = try twoDeclarations()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let r = try gate(dir, allowing: "widgetGuidance  # parked\n")
+        XCTAssertEqual(r.status, 0, r.output)
+        XCTAssertTrue(r.output.contains("WARNING: bare allowlist entry 'widgetGuidance'"), r.output)
+    }
+
+    func testAFileScopedEntryNamingTheWrongFileIsStale() throws {
+        let dir = try twoDeclarations()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let r = try gate(dir, allowing: "widgetGuidance  # a\nGamma.swift:widgetGuidance  # wrong file\n")
+        XCTAssertNotEqual(r.status, 0, r.output)
+        XCTAssertTrue(r.output.contains("1 stale"), r.output)
+    }
+
     /// Every allowlist line must carry a reason. An entry with no `#` comment is an unexplained
     /// suppression, which is how a ratchet becomes a dumping ground.
     func testEveryAllowlistEntryCarriesAReason() throws {
@@ -276,7 +329,7 @@ final class UIOrphanDiffGateTests: XCTestCase {
     /// Builds a throwaway repo whose HEAD commit removes `widgetGuidance`'s only cross-file reader.
     /// `deletingModel` also removes the declaration; `message` is the commit message.
     private func synthesize(
-        deletingModel: Bool = false, message: String, file: StaticString = #filePath, line: UInt = #line
+        deletingModel: Bool = false, allowing: String? = nil, message: String, file: StaticString = #filePath, line: UInt = #line
     ) throws -> (status: Int32, output: String) {
         let git = "/usr/bin/git"
         guard FileManager.default.isExecutableFile(atPath: git) else {
@@ -322,7 +375,13 @@ final class UIOrphanDiffGateTests: XCTestCase {
         let commit = run(git, ["commit", "-q", "-m", message], cwd: dir)
         XCTAssertEqual(commit.status, 0, "synthesized commit failed: \(commit.output)", file: file, line: line)
 
-        return gate(["--repo", dir.path, "--allowlist", "/dev/null", "HEAD"])
+        var allow = "/dev/null"
+        if let allowing {
+            let list = dir.appendingPathComponent("allow.txt")
+            try allowing.write(to: list, atomically: true, encoding: .utf8)
+            allow = list.path
+        }
+        return gate(["--repo", dir.path, "--allowlist", allow, "HEAD"])
     }
 
     /// TEETH. Removing the last reader while keeping the symbol, and saying nothing, must FAIL.
@@ -332,6 +391,14 @@ final class UIOrphanDiffGateTests: XCTestCase {
         let r = try synthesize(message: "remove the call site, say nothing")
         XCTAssertNotEqual(r.status, 0, "orphaning a symbol silently must FAIL.\n\(r.output)")
         XCTAssertTrue(r.output.contains("widgetGuidance"), "it must NAME the symbol.\n\(r.output)")
+    }
+
+    /// QA round 1, Q1: the shared allowlist's `file:name` form means the same thing here.
+    func testAFileScopedAllowlistEntryClearsOnlyItsOwnFile() throws {
+        let cleared = try synthesize(allowing: "Model.swift:widgetGuidance  # parked\n", message: "drop the reader")
+        XCTAssertEqual(cleared.status, 0, cleared.output)
+        let other = try synthesize(allowing: "Other.swift:widgetGuidance  # parked\n", message: "drop the reader")
+        XCTAssertNotEqual(other.status, 0, other.output)
     }
 
     /// The escape hatch has to actually work, or it is not a gate, it is a wall — and someone will

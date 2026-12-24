@@ -145,7 +145,14 @@ inventory_for() {
   printf '%s' "${out}"
 }
 
-status_of() { awk -F'\t' -v n="$2" '$2 == n { print $1; exit }' "$1"; }
+# The same declaration (name + path under app/) first; only if there is none, any declaration of the
+# name, so a symbol that moved file and lost its reader still reads as LIVE -> ORPHAN.
+status_of() {
+  awk -F'\t' -v n="$2" -v f="$3" '
+    $2 == n { p = $3; sub(/^.*\/src-[^\/]*\//, "", p); if (p == f) { print $1; found = 1; exit }
+              if (first == "") first = $1 }
+    END { if (!found && first != "") print first }' "$1"
+}
 
 # ---------------------------------------------------------------------------- manifest
 # `Re-homed: <Symbol> -> <destination>`. The `->` is required; a bare name does not clear anything.
@@ -154,9 +161,19 @@ manifest_names() {
     | sed -nE 's/^[[:space:]]*[Rr]e-homed:[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*->[[:space:]]*[^[:space:]].*$/\1/p'
 }
 
+# allowlisted <name> <declaring-file>: `name`, or `file:name` with `file` a path suffix (the tree
+# gate's format).
 allowlisted() {
+  local entry
   [ -f "${ALLOWLIST}" ] || return 1
-  grep -qE "^[[:space:]]*$1[[:space:]]*(#.*)?$" "${ALLOWLIST}"
+  while IFS= read -r entry; do
+    case "${entry}" in
+      *:*) [ "${entry##*:}" = "$1" ] || continue
+           case "/$2" in */"${entry%:*}") return 0 ;; esac ;;
+      *)   [ "${entry}" = "$1" ] && return 0 ;;
+    esac
+  done < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' "${ALLOWLIST}")
+  return 1
 }
 
 # ---------------------------------------------------------------------------- run
@@ -192,7 +209,7 @@ for rev in ${REVS}; do
   went=""; born=""
   while IFS=$'\t' read -r st name file; do
     [ "${st}" = "ORPHAN" ] || continue
-    pst="$(status_of "${pinv}" "${name}")"
+    pst="$(status_of "${pinv}" "${name}" "${file#*/src-*/}")"
     case "${pst}" in
       LIVE) went="${went}${name}|${file}"$'\n' ;;
       "")   born="${born}${name}|${file}"$'\n' ;;
@@ -210,7 +227,7 @@ for rev in ${REVS}; do
       WENT_DARK_TOTAL=$((WENT_DARK_TOTAL + 1))
       why=""
       case " $(printf '%s ' ${MANIFEST}) " in *" ${name} "*) why="declared Re-homed:" ;; esac
-      [ -z "${why}" ] && allowlisted "${name}" && why="on ui-orphan-allowlist.txt"
+      [ -z "${why}" ] && allowlisted "${name}" "${file}" && why="on ui-orphan-allowlist.txt"
       if [ -n "${why}" ]; then
         CLEARED_TOTAL=$((CLEARED_TOTAL + 1))
         printf '      %-34s %sLAST READER REMOVED%s — %s\n' "${name}" "${YEL}" "${RST}" "${why}"

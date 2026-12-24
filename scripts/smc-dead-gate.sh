@@ -134,13 +134,36 @@ elif [ -z "${HELPER_BINARY}" ] || [ ! -f "${HELPER_BINARY}" ]; then
   record c FAIL "helper binary not found (cannot scan links)"
   record d FAIL "helper binary not found (cannot scan dlopen)"
 else
+  # ------------------------------------------------------------------------ tool runs (fail CLOSED)
+  # Each scanning tool runs ONCE, with its exit status captured. A tool that exits non-zero, or that
+  # prints nothing where it always prints something, proves nothing — that is a FAIL, never a PASS
+  # (QA round 1, G1: a broken `otool` used to pass (c), the IOKit-link proof, on empty output).
+  #   nm on a Swift binary is never empty; strings on it is never empty; otool -L always lists
+  #   at least libSystem.
+  nm_out="$(nm "${HELPER_BINARY}" 2>/dev/null)";          nm_rc=$?
+  strings_out="$(strings - "${HELPER_BINARY}" 2>/dev/null)"; strings_rc=$?
+  otool_out="$(otool -L "${HELPER_BINARY}" 2>/dev/null)";  otool_rc=$?
+  tool_problem() { # $1=tool  $2=exit status  $3=output → prints a reason, or nothing when the run is usable
+    if [ "$2" -ne 0 ]; then printf '%s exited %s' "$1" "$2"
+    elif [ -z "$3" ]; then printf '%s printed nothing' "$1"
+    fi
+  }
+  nm_problem="$(tool_problem nm "${nm_rc}" "${nm_out}")"
+  strings_problem="$(tool_problem strings "${strings_rc}" "${strings_out}")"
+  otool_problem="$(tool_problem 'otool -L' "${otool_rc}" "${otool_out}")"
+  if [ -z "${otool_problem}" ] && ! printf '%s\n' "${otool_out}" | grep -q 'libSystem'; then
+    otool_problem="otool -L listed no libSystem (every executable links it)"
+  fi
+
   # ------------------------------------------------------------------------ (b) symbols/strings
-  nm_hits="$(nm "${HELPER_BINARY}" 2>/dev/null | grep -aiE "${SMC_TOKENS_RE}" || true)"
-  str_hits="$(strings - "${HELPER_BINARY}" 2>/dev/null | grep -aE "${SMC_TOKENS_RE}" || true)"
+  nm_hits="$(printf '%s\n' "${nm_out}" | grep -aiE "${SMC_TOKENS_RE}" || true)"
+  str_hits="$(printf '%s\n' "${strings_out}" | grep -aE "${SMC_TOKENS_RE}" || true)"
   # SMC 4-char keys: match as standalone tokens to avoid matching inside unrelated words.
-  key_hits="$(strings - "${HELPER_BINARY}" 2>/dev/null | grep -aoE "${SMC_KEYS_RE}" | sort -u || true)"
+  key_hits="$(printf '%s\n' "${strings_out}" | grep -aoE "${SMC_KEYS_RE}" | sort -u || true)"
   b_n=$(( $(printf '%s' "${nm_hits}"  | grep -c . ) + $(printf '%s' "${str_hits}" | grep -c . ) + $(printf '%s' "${key_hits}" | grep -c . ) ))
-  if [ "${b_n}" -gt 0 ]; then
+  if [ -n "${nm_problem}" ] || [ -n "${strings_problem}" ]; then
+    record b FAIL "cannot scan symbols/strings: ${nm_problem}${nm_problem:+${strings_problem:+; }}${strings_problem} — absence is unproven"
+  elif [ "${b_n}" -gt 0 ]; then
     record b FAIL "$(printf '%s' "${nm_hits}" | grep -c .) nm + $(printf '%s' "${str_hits}" | grep -c .) string + $(printf '%s' "${key_hits}" | grep -c .) key hits (e.g. $(printf '%s' "${key_hits}" | tr '\n' ' ')$(printf '%s' "${str_hits}" | head -1))"
   else
     record b PASS "no SMC symbols, key strings, or charge-inhibit identifiers in binary"
@@ -154,10 +177,12 @@ else
   # `import Foundation` tool links it too) and must NOT be treated as IOKit usage. When code actually
   # uses IOKit, the linker pulls IOKit.framework + a strong libswiftIOKit (as the SMC-bearing baseline
   # did); the energy helper (Process-only: pmset/powermetrics) pulls neither.
-  link_lines="$(otool -L "${HELPER_BINARY}" 2>/dev/null | tail -n +2)"   # drop the binary-name header line
+  link_lines="$(printf '%s\n' "${otool_out}" | tail -n +2)"   # drop the binary-name header line
   hard_hits="$(printf '%s\n' "${link_lines}" | grep -aiE 'IOKit\.framework|AppleSMC' || true)"
   swiftiokit_strong="$(printf '%s\n' "${link_lines}" | grep -ai 'libswiftIOKit' | grep -aiv 'weak' || true)"
-  if [ -n "${hard_hits}" ] || [ -n "${swiftiokit_strong}" ]; then
+  if [ -n "${otool_problem}" ]; then
+    record c FAIL "cannot scan links: ${otool_problem} — absence of an IOKit link is unproven"
+  elif [ -n "${hard_hits}" ] || [ -n "${swiftiokit_strong}" ]; then
     record c FAIL "binary links SMC-bearing framework(s): $(printf '%s%s' "${hard_hits}" "${swiftiokit_strong}" | sed 's/^[[:space:]]*//' | tr '\n' ';')"
   else
     record c PASS "no IOKit.framework / AppleSMC / strong-libswiftIOKit link (only the weak toolchain-default overlay)"
@@ -168,9 +193,11 @@ else
   # never dynamically loads anything — the clean binary has ZERO dlopen/dlsym. Treat ANY
   # dlopen/dlsym/dlmopen as a hard FAIL: it is THE runtime-load bypass vector, and a runtime-computed
   # or obfuscated path defeats a static string scan — so we forbid the MECHANISM, not just literals.
-  dlopen_ref="$( { nm "${HELPER_BINARY}" 2>/dev/null; strings - "${HELPER_BINARY}" 2>/dev/null; } | grep -aiE 'dlopen|dlsym|dlmopen' || true)"
-  applesmc_lit="$(strings - "${HELPER_BINARY}" 2>/dev/null | grep -aiE 'AppleSMC' || true)"
-  if [ -n "${dlopen_ref}" ]; then
+  dlopen_ref="$(printf '%s\n%s\n' "${nm_out}" "${strings_out}" | grep -aiE 'dlopen|dlsym|dlmopen' || true)"
+  applesmc_lit="$(printf '%s\n' "${strings_out}" | grep -aiE 'AppleSMC' || true)"
+  if [ -n "${nm_problem}" ] || [ -n "${strings_problem}" ]; then
+    record d FAIL "cannot scan for dynamic loading: ${nm_problem}${nm_problem:+${strings_problem:+; }}${strings_problem} — absence is unproven"
+  elif [ -n "${dlopen_ref}" ]; then
     record d FAIL "dynamic loading present (dlopen/dlsym) — the Process-only helper must never dlopen (runtime-load bypass vector)"
   elif [ -n "${applesmc_lit}" ]; then
     record d FAIL "AppleSMC path literal present in binary"

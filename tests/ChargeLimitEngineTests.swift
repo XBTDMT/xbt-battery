@@ -249,6 +249,24 @@ final class ChargeLimitEngineTests: XCTestCase {
         XCTAssertEqual(capture?.pauseTarget, 85)
     }
 
+    func testPauseIsRefusedWhileTheEngineIsMarkedTopUpActive() async {
+        let (engine, runner, store, _) = makeEngine([
+            .init(.success(stdout: ""), file: "80"),     // popover sync: the user's 80
+            .init(.success(stdout: "")),                 // the later, allowed pause Set
+            .init(.success(stdout: ""), file: "80"),     // read-verify
+        ])
+        await engine.sync(.popoverOpen)
+        let baseline = runner.invocationNames
+        engine.noteTopUp(inProgress: true)
+        let refused = await engine.pause()
+        XCTAssertEqual(refused, .busy)
+        XCTAssertEqual(runner.invocationNames, baseline, "no runner call beyond the baseline Get")
+        XCTAssertNil(store.load())
+        engine.noteTopUp(inProgress: false)
+        let allowed = await engine.pause()
+        XCTAssertTrue(allowed.didWrite)
+    }
+
     func testPauseBelow80UsesFloor() async {
         let (engine, runner, _, _) = makeEngine([
             .init(.success(stdout: "")),

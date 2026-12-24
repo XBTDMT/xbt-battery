@@ -146,10 +146,16 @@ collect_declarations() {
 # A reader is a word-boundary occurrence of the identifier in an app/ .swift file OTHER than the one
 # that declares it. Same-file uses do NOT count: `ChargeStatusStrings.errorLabel` was called only by
 # `commandLabel` in its own file, and both were dark together — that is the transitive case this catches.
+# A file that declares the same name reads it only if an occurrence survives removing the declaring
+# token; otherwise two dark declarations of one name would clear each other.
 has_external_reader() {
   local name="$1" decl_file="$2" hit
   while IFS= read -r hit; do
     [ "${hit}" = "${decl_file}" ] && continue
+    case $'\n'"${DECLARATIONS}"$'\n' in
+      *$'\n'"${name}"$'\t'"${hit}"$'\n'*)
+        sed -E "s/(var|let|func)[[:space:]]+${name}([^A-Za-z0-9_]|\$)/\2/g" "${hit}" | grep -qw -- "${name}" || continue ;;
+    esac
     return 0
   done < <(grep -rlw --include='*.swift' -- "${name}" "${APP_DIR}" 2>/dev/null)
   return 1
@@ -164,16 +170,33 @@ is_too_common() {
 }
 
 # ---------------------------------------------------------------------------- allowlist
-# Format: one `Symbol` per line, `#` comments and blank lines ignored. Trailing `# reason` required by
+# Format: one `Symbol` or `file:Symbol` per line, `#` comments and blank lines ignored. `file` is a path
+# suffix (`View.swift`, `app/x/View.swift`) and limits the entry to that file's declaration; a bare
+# `Symbol` covers every declaration of the name and draws a warning. Trailing `# reason` required by
 # convention (not enforced) so an entry always carries its justification.
-allowlisted() {
-  [ -f "${ALLOWLIST}" ] || return 1
-  grep -qE "^[[:space:]]*$1[[:space:]]*(#.*)?$" "${ALLOWLIST}"
-}
-
 allowlist_entries() {
   [ -f "${ALLOWLIST}" ] || return 0
   sed -e 's/#.*//' -e 's/[[:space:]]//g' "${ALLOWLIST}" | grep -v '^$' || true
+}
+
+# entry_covers <entry> <name> <declaring-file>
+entry_covers() {
+  case "$1" in
+    *:*)
+      [ "${1##*:}" = "$2" ] || return 1
+      case "/$3" in */"${1%:*}") return 0 ;; esac
+      return 1 ;;
+    *) [ "$1" = "$2" ] ;;
+  esac
+}
+
+allowlisted() {
+  local entry
+  while IFS= read -r entry; do
+    [ -n "${entry}" ] || continue
+    entry_covers "${entry}" "$1" "$2" && return 0
+  done < <(allowlist_entries)
+  return 1
 }
 
 # ---------------------------------------------------------------------------- run
@@ -187,11 +210,12 @@ fi
 ORPHANS=""
 UNSWEPT=""
 INVENTORY=""
-SEEN=""
 
+DECLARATIONS="$(collect_declarations)"
+
+# Every (name, file) pair is judged: a second declaration of a name is its own surface.
 while IFS=$'\t' read -r name file; do
-  case " ${SEEN} " in *" ${name} "*) continue ;; esac
-  SEEN="${SEEN} ${name}"
+  [ -n "${name}" ] || continue
   if is_too_common "${name}"; then
     UNSWEPT="${UNSWEPT}${name}|${file}"$'\n'
     INVENTORY="${INVENTORY}UNSWEPT	${name}	${file}"$'\n'
@@ -203,7 +227,7 @@ while IFS=$'\t' read -r name file; do
   else
     INVENTORY="${INVENTORY}LIVE	${name}	${file}"$'\n'
   fi
-done < <(collect_declarations)
+done <<< "${DECLARATIONS}"
 
 # --inventory: emit the raw per-declaration verdict and stop. No allowlist, no pass/fail — this mode
 # exists so a SECOND checker can reuse this one definition of "UI-facing" instead of inventing its own.
@@ -220,7 +244,7 @@ if [ -n "${ORPHANS}" ]; then
   while IFS='|' read -r name file; do
     [ -n "${name}" ] || continue
     rel="${file#${REPO_ROOT}/}"
-    if allowlisted "${name}"; then
+    if allowlisted "${name}" "${file}"; then
       printf '    %-34s %-52s %sallowlisted%s\n' "${name}" "${rel}" "${YEL}" "${RST}"
     else
       printf '    %-34s %-52s %sORPHAN%s\n' "${name}" "${rel}" "${RED}" "${RST}"
@@ -238,13 +262,19 @@ STALE=0
 echo "----------------------------------------------------------------------------------"
 while IFS= read -r entry; do
   [ -n "${entry}" ] || continue
-  case "${ORPHANS}" in
-    *"${entry}|"*) : ;;
-    *)
-      printf '    %-34s %sSTALE — it has a reader now; delete this allowlist line%s\n' "${entry}" "${RED}" "${RST}"
-      STALE=$((STALE + 1))
-      ;;
+  case "${entry}" in
+    *:*) : ;;
+    *) printf '    %sWARNING: bare allowlist entry %s — write it as file:name%s\n' "${YEL}" "'${entry}'" "${RST}" ;;
   esac
+  covered=0
+  while IFS='|' read -r name file; do
+    [ -n "${name}" ] || continue
+    if entry_covers "${entry}" "${name}" "${file}"; then covered=1; break; fi
+  done <<< "${ORPHANS}"
+  if [ "${covered}" -eq 0 ]; then
+    printf '    %-34s %sSTALE — it has a reader now; delete this allowlist line%s\n' "${entry}" "${RED}" "${RST}"
+    STALE=$((STALE + 1))
+  fi
 done < <(allowlist_entries)
 if [ "${STALE}" -eq 0 ]; then
   echo "  ${GRN}allowlist is fresh (every entry is still a real orphan)${RST}"

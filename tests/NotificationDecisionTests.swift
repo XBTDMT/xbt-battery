@@ -126,4 +126,44 @@ final class NotificationDecisionTests: XCTestCase {
         XCTAssertEqual(NotificationDecision.cooldown(for: .lowBattery(8)), 1800)
         XCTAssertEqual(NotificationDecision.cooldown(for: .setupProblem), 1800)
     }
+    // MARK: - QA round 1, T2: a Top Up give-up is a setup-class notification
+
+    func testTopUpGiveUpNotifiesUnderTheSetupProblemSwitch() {
+        let event = NotificationEvents.topUpRestoreGaveUp(limit: 80)
+        XCTAssertEqual(event.cause, .autonomous)
+        XCTAssertEqual(event.kind.type, .setupProblem, "the user's Charge control problems switch governs it")
+        let plan = NotificationDecision.shouldNotify(event: event, prefs: masterOn(), lastNotified: [:], now: now)
+        XCTAssertEqual(plan?.title, "Charge control")
+        XCTAssertEqual(plan?.body, "Battery couldn't set your limit back to 80% — set it in Battery's menu.")
+        XCTAssertEqual(plan?.identifier, "topUpRestoreFailed")
+    }
+
+    func testTopUpGiveUpRespectsTheSwitches() {
+        let event = NotificationEvents.topUpRestoreGaveUp(limit: 80)
+        var off = masterOn(); off.setupProblem = false
+        XCTAssertNil(NotificationDecision.shouldNotify(event: event, prefs: off, lastNotified: [:], now: now))
+        XCTAssertNil(NotificationDecision.shouldNotify(event: event, prefs: .defaults, lastNotified: [:], now: now),
+                     "master off")
+    }
+
+    func testTopUpGiveUpHasItsOwnLedgerKey() {
+        // A setup-problem banner a minute ago must not swallow the one notice that the limit was left at 100.
+        let ledger = [NotificationDecision.cooldownKey(for: .setupProblem): now.addingTimeInterval(-60)]
+        XCTAssertNotNil(NotificationDecision.shouldNotify(event: NotificationEvents.topUpRestoreGaveUp(limit: 80),
+                                                          prefs: masterOn(), lastNotified: ledger, now: now))
+    }
+
+    // MARK: - QA round 1, T4: a clock set back does not hold a cooldown
+
+    func testAClockSetBackDoesNotHoldTheCooldown() {
+        var prefs = masterOn(); prefs.limitReached = true
+        let key = NotificationDecision.cooldownKey(for: .limitReached(80))
+        // Stamped "3 h from now": the clock went back after the last post.
+        let ledger = [key: now.addingTimeInterval(3 * 3600)]
+        XCTAssertNotNil(NotificationDecision.shouldNotify(event: autonomous(.limitReached(80)), prefs: prefs,
+                                                          lastNotified: ledger, now: now))
+        let recent = [key: now.addingTimeInterval(60)]     // a small step back is still inside the window
+        XCTAssertNil(NotificationDecision.shouldNotify(event: autonomous(.limitReached(80)), prefs: prefs,
+                                                       lastNotified: recent, now: now))
+    }
 }

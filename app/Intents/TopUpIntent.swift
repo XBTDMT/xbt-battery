@@ -10,6 +10,7 @@ enum TopUpIntentError: Swift.Error, CustomLocalizedStringResourceConvertible {
     case pausedFirst
     case notReady
     case couldNotStart
+    case uninstalling
     case notSetUp
 
     var localizedStringResource: LocalizedStringResource {
@@ -22,6 +23,8 @@ enum TopUpIntentError: Swift.Error, CustomLocalizedStringResourceConvertible {
             return "I couldn't read your current limit yet. Open the app once so it can read, then try again."
         case .couldNotStart:
             return "I couldn't start the top up. Open the app and check it's set up."
+        case .uninstalling:
+            return LocalizedStringResource(stringLiteral: TopUpController.suspendedRefusalNote)
         case .notSetUp:
             return "Battery's charge control isn't set up yet. Open Battery to finish setup."
         }
@@ -76,6 +79,8 @@ struct TopUpIntent: AppIntent, ForegroundContinuableIntent {
             throw TopUpIntentError.notReady
         case .couldNotStart:
             throw TopUpIntentError.couldNotStart
+        case .uninstalling:
+            throw TopUpIntentError.uninstalling
         case .notSetUp:
             throw TopUpIntentError.notSetUp
         }

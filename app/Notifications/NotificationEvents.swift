@@ -20,6 +20,14 @@ enum NotificationEvents {
         return NotificationEvent(kind: .fullyCharged, cause: .autonomous)
     }
 
+    /// The fully-charged latch re-arms only on KNOWN evidence that the episode ended: off AC, or
+    /// drained to 95 or below. An unread sample (a DarkWake) is evidence of neither.
+    static func fullyChargedRearms(onAC: Bool?, soc: Int?) -> Bool {
+        if onAC == false { return true }
+        guard let soc else { return false }
+        return soc <= 95
+    }
+
     /// Limit reached: telemetry entered `.limitHold` at a known limit. Cause follows WHO set that
     /// limit — `.user` → a user action (no ping, per the spine); `.schedule`/`.topUp` → autonomous.
     static func limitReached(entered state: TelemetryChargeState, limit: Int?,
@@ -34,10 +42,11 @@ enum NotificationEvents {
     /// TTL-timeout, and user-cancel (TopUpController.revert is the single restore path for all four) —
     /// firing "Topped up to 100%" on those would assert a fact the app cannot stand behind (SPEC
     /// sec 4 honesty). `source == .topUp` is necessary but NOT sufficient; the climb must have hit
-    /// full. `restoredLimit` is the limit now back in force.
+    /// full. `restoredLimit` is the limit now back in force; at 100 nothing was restored (a restore that
+    /// gave up leaves it there), so nothing is said.
     static func topUpComplete(source: CommandSource, restoredLimit: Int?,
                               reachedFull: Bool) -> NotificationEvent? {
-        guard source == .topUp, reachedFull, let restoredLimit else { return nil }
+        guard source == .topUp, reachedFull, let restoredLimit, restoredLimit < 100 else { return nil }
         return NotificationEvent(kind: .topUpComplete(restored: restoredLimit), cause: .autonomous)
     }
 
@@ -53,6 +62,15 @@ enum NotificationEvents {
     static func lowBattery(state: TelemetryChargeState, soc: Int?, threshold: Int) -> NotificationEvent? {
         guard state == .discharging, let soc, soc <= threshold else { return nil }
         return NotificationEvent(kind: .lowBattery(soc), cause: .autonomous)
+    }
+
+    /// The low-battery latch re-arms only on a KNOWN percent 5 points clear of the threshold (so a
+    /// percent bouncing across the line does not ping again). Being on AC is not enough, whatever
+    /// `onAC` says: a load above the adapter reads `.discharging` while plugged in, and re-arming there
+    /// would ping again on each swing.
+    static func lowBatteryRearms(onAC: Bool?, soc: Int?, threshold: Int) -> Bool {
+        guard let soc else { return false }
+        return soc >= threshold + 5
     }
 
     /// Setup / automation problem (SPEC sec 2): a charge control that is broken or unconfigured — the
@@ -85,6 +103,12 @@ enum NotificationEvents {
     static func hotBattery(outcome: BatteryHeatAlert.Outcome) -> NotificationEvent? {
         guard case .fire(let celsius) = outcome else { return nil }
         return NotificationEvent(kind: .hotBattery(Int(celsius.rounded())), cause: .autonomous)
+    }
+
+    /// QA round 1, T2: a Top Up gave up restoring the limit (left at 100, or at the other value a
+    /// restore read back) — the popover note says so, but only in memory. Autonomous: the give-up comes from the retries, not from a tap.
+    static func topUpRestoreGaveUp(limit: Int) -> NotificationEvent {
+        NotificationEvent(kind: .topUpRestoreFailed(limit), cause: .autonomous)
     }
 
     private static func cause(of source: CommandSource) -> NotificationCause {

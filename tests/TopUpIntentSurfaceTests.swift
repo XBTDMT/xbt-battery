@@ -11,6 +11,7 @@ final class TopUpIntentSurfaceTests: XCTestCase {
     final class MockTopUp: TopUpStarting {
         private(set) var calls = 0
         var outcome: TopUpController.StartOutcome = .started
+        var automationSuspended = false
         func topUp() async -> TopUpController.StartOutcome { calls += 1; return outcome }
     }
 
@@ -97,5 +98,17 @@ final class TopUpIntentSurfaceTests: XCTestCase {
         let r = await makeSurface(topUp: topUp).requestTopUp()
         XCTAssertEqual(r, .couldNotStart)
         XCTAssertEqual(topUp.calls, 1)
+    }
+
+    // MARK: - QA round 1, F3: a refusal by an uninstall says so
+
+    func testARefusalWhileUninstallingIsReportedAsSuch() async {
+        let topUp = MockTopUp()
+        topUp.outcome = .couldNotStart
+        topUp.automationSuspended = true
+        let r = await makeSurface(topUp: topUp).requestTopUp()
+        XCTAssertEqual(r, .uninstalling)
+        XCTAssertEqual(String(localized: TopUpIntentError.uninstalling.localizedStringResource),
+                       "Top Up is off — Battery is being uninstalled.")
     }
 }

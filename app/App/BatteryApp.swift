@@ -11,6 +11,14 @@ import ServiceManagement
 @main
 struct BatteryApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    /// R7: the one live answer to "may this copy register the root helper?", shared by launch
+    /// registration and the in-app restart. Reads the running bundle on every call.
+    static let liveRegistrationGate: @Sendable () -> RegistrationGate = {
+        HelperRegistrar.registrationGate(
+            BundleCustodyReader.read(bundleURL: Bundle.main.bundleURL, helperName: BatteryAppIDs.helper,
+                                     plistName: BatteryAppIDs.helperPlistName),
+            isDebugBuild: HelperRegistrar.isDebugBuild)
+    }
     var body: some Scene {
         // 4.4: the previously-empty Settings scene now hosts the notification preferences (architect
         // ruling on the Settings-access STOP: filling a declared-but-empty scene is not touching the
@@ -75,7 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // inactive is battery; on battery → inactive is charger.
             let perSource = snap?.perSourceMode ?? .unavailable
             return AutoEnergyConditions(thermal: thermal, soc: snap?.chargePercent,
-                                        plugged: snap?.powerSource == .ac,
+                                        plugged: snap?.onAC,   // nil when unread: the runner skips (T3)
                                         highAvailable: self?.energyModeController.highPowerAvailable ?? false,
                                         currentSourceMode: snap?.energyMode ?? .unavailable,
                                         inactiveSourceMode: (snap?.powerSource == .ac) ? perSource.battery : perSource.charger)
@@ -83,13 +91,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Sprint 3.7 STAGE 4: sustained per-app energy source (popover-open one-shot; honest unavailable).
     // Wired via the TaskEnergyCollecting seam; the popover view that calls refresh() is STAGE 5.
     private lazy var sustainedEnergySource = SustainedEnergySource(collector: helperClient)
-    private let helperHealth = HelperHealthModel(service: LiveDaemonService(plistName: BatteryAppIDs.helperPlistName), launchVerdict: .notRegistered)   // 5.3: honest helper reg-state surface (was the "UI = STAGE 5" gap)
+    private let helperHealth = HelperHealthModel(service: LiveDaemonService(plistName: BatteryAppIDs.helperPlistName), launchVerdict: .notRegistered, registrationGate: BatteryApp.liveRegistrationGate)   // 5.3: honest helper reg-state surface (was the "UI = STAGE 5" gap)
     private let popover = NSPopover()
     private var cancellable: AnyCancellable?
     private var cadenceCancellable: AnyCancellable?
     private var iconRefreshCancellable: AnyCancellable?   // #23: re-render the glyph on flow change
     private var trendVetoCancellable: AnyCancellable?     // #POPOVER-TREND: limit + limit-hold → monitor veto
     private var keepAwakeIconCancellable: AnyCancellable? // #EI-1: re-render the glyph on keep-awake session change
+    private var loginItemsRearmCancellable: AnyCancellable?   // QA round 1, F1
     private var postSetKickCancellable: AnyCancellable?   // #25: double-kick the monitor post-Set
     private var ambiguousHoldLogCancellable: AnyCancellable?   // 4.E: opportunistic flag-value log
     private var topUpEvalCancellable: AnyCancellable?          // 4.F: drive the Top Up watcher
@@ -135,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         engine: engine,
         reading: { [weak self] in
             TopUpController.Reading(soc: self?.monitor.snapshot.chargePercent,
-                                    onAC: self?.monitor.snapshot.powerSource == .ac) })
+                                    onAC: self?.monitor.snapshot.onAC) })   // nil when unread (T3)
     // Phase 5 #17 Pass 2: the Top Up App Intents surface. Mirrors intentSurface: routes a one-shot top up
     // through the LIVE TopUpController, isSetUp reads SetupFlow's already-determined state, and it awaits
     // the SAME shared intentReadinessGate (Step A). Registered via AppDependencyManager on launch (sec 10).
@@ -151,7 +160,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // (sec 10); no new gate, no new settle call.
     private lazy var energyModeIntentSurface = EnergyModeIntentSurface(
         setter: energyModeController,
-        activeSource: { [weak self] in (self?.monitor.snapshot.powerSource == .ac) ? .charger : .battery })
+        activeSource: { [weak self] in
+            self?.monitor.snapshot.onAC.map { $0 ? .charger : .battery }   // nil when unread: refused
+        })
     // 4.G #28: persistent history (Application Support/BatteryApp/history). Local only, S-N6-clean.
     private lazy var historyStore: HistoryStore = {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -198,6 +209,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var notificationCoordinator = NotificationCoordinator(
         store: notificationSettingsModel.store,
         presenter: notificationSettingsModel.presenter)
+    // Spec 33: device notices. App-long and UNGATED by ChargeLimitSupport; wired before `monitor.start()`.
+    private lazy var deviceWatcher = DeviceWatcher(
+        accessories: LiveAccessoryPowerSourceReader(),
+        razer: RazerBatteryReader(transport: LiveRazerHIDTransport()),
+        razerEnabled: { [weak self] in self?.notificationSettingsModel.store.razerEnabled ?? false },
+        notificationsEnabled: { [weak self] in self?.notificationSettingsModel.store.masterEnabled ?? false })
+    private lazy var deviceAlertCoordinator = DeviceAlertCoordinator(
+        store: notificationSettingsModel.store,
+        presenter: notificationSettingsModel.presenter)
     /// #29 D-5: the HUD coordinator — constructed in applicationDidFinishLaunching once the status item +
     /// popover exist (its closures read them lazily at outcome time).
     private var hudCoordinator: HUDCoordinator?
@@ -210,13 +230,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // engines (limit/energy/schedule) + the SAME daemon/login wrappers registerHelperIfNeeded and
     // LoginItemModel use — the teardown composes reviewed request-path surfaces, adds no new privilege.
     lazy var uninstallCoordinator = UninstallCoordinator(
-        limit: LiveLimitRestoring(engine: engine),
+        automation: LiveAutomationQuiescing(scheduleRunner: scheduleRunner, topUp: topUpController,
+                                            autoEnergy: autoEnergyRunner, engine: engine),
+        limit: LiveLimitRestoring(engine: engine,
+                                  setupState: { [weak self] in self?.setupFlow.state ?? .unknown }),
         energy: LiveEnergyRestoring(controller: energyModeController),
         schedule: LiveScheduleClearing(setter: helperClient),
         primaryDaemon: LiveDaemonService(plistName: BatteryAppIDs.helperPlistName),
         legacyDaemon: LiveDaemonService(plistName: BatteryAppIDs.legacyHelperPlistName),
         loginItem: LiveLoginItemService(),
-        residue: LiveAppResidueRemoving())
+        residue: LiveAppResidueRemoving(),
+        helper: helperClient)
     private var lastSnapshot: BatterySnapshot?   // #13: last render input, for an immediate settings-driven rerender
 
     /// ENERGY (audit A2) — the render-input gate. The KEY itself now lives in
@@ -292,6 +316,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Unsupported OS: the engine never taps, so settle the readiness gate now — an intent gets the
             // honest not-set-up immediately instead of waiting out the bounded readiness timeout.
             intentReadinessGate.settle()
+            topUpController.abandonLaunchResume()   // no launch resume here either
         }
 
         popover.behavior = .transient   // #22: kept (harmless; future macOS may honor it)
@@ -353,9 +378,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.updateStatusButton(snap)
                     // #EI-1: a while-on-AC keep-awake session releases on unplug. Rides the existing
                     // snapshot publisher (no new timer); the controller no-ops every other case.
-                    self.keepAwakeController.powerSourceChanged(onAC: snap.powerSource == .ac)
+                    self.keepAwakeController.powerSourceChanged(onAC: snap.onAC)
                     // #EI-1 increment: safety floor — auto-release an active session under 5% on battery.
-                    self.keepAwakeController.batteryLevelChanged(percent: snap.chargePercent, onAC: snap.powerSource == .ac)
+                    self.keepAwakeController.batteryLevelChanged(percent: snap.chargePercent, onAC: snap.onAC)
                 }
             }
 
@@ -513,9 +538,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             // 4.F #8: drive the Top Up watcher on every snapshot OR limit change (full / unplug /
             // external-change detection). No new timer — sinks on existing publishers; evaluate()
-            // is a cheap no-op unless a Top Up is climbing.
+            // is a cheap no-op unless a Top Up is climbing or owes a restore.
+            // `$telemetryState` publishes on every diagnostics read: the first two only fire on change,
+            // and a flat full pack would leave a failed restore with no tick to be retried on.
             topUpEvalCancellable = monitor.$snapshot.map { _ in () }
-                .merge(with: engine.$limit.map { _ in () })
+                .merge(with: engine.$limit.map { _ in () }, pipeline.$telemetryState.map { _ in () })
                 .receive(on: RunLoop.main)
                 .sink { [weak self] _ in
                     MainActor.assumeIsolated {
@@ -587,6 +614,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     // Top Up is SET-only and resumeOnLaunch is built for degraded mode (it falls back to
                     // the LastSetTracker custody when the Get can't verify), so degraded is operational.
                     await topUpController.resumeOnLaunch()
+                } else {
+                    topUpController.abandonLaunchResume()   // no later resume this session
                 }
             }
 
@@ -671,12 +700,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 pipeline: pipeline, engine: engine, topUp: topUpController,
                 snapshots: monitor.$snapshot.eraseToAnyPublisher(),
                 reading: { [weak self] in
-                    (onAC: self?.monitor.snapshot.powerSource == .ac,
-                     soc: self?.monitor.snapshot.chargePercent) },
+                    let onAC: Bool? = switch self?.monitor.snapshot.powerSource {
+                    case .ac: true
+                    case .battery: false
+                    case .unknown, nil: nil
+                    }
+                    return (onAC: onAC, soc: self?.monitor.snapshot.chargePercent) },
                 // #29 D-5 no-double-surface: the scheduled-applied notification fires exactly when the
                 // HUD would NOT (schedule outcome, user away / popover open).
                 hudWouldShowSchedule: { [weak hud] in hud?.scheduleWouldShowHUD() ?? false })
         }
+
+        // Spec 33 §1, §4: device notices ride the monitor's tick. OUTSIDE the support gate — they need no
+        // charge control.
+        monitor.onTick = { [weak self] in self?.deviceWatcher.tick() }
+        deviceWatcher.onReadings = { [weak self] in self?.deviceAlertCoordinator.observe($0, from: $1) }
 
         monitor.start()
         // Stage 5 un-gate: register the energy daemon on launch for all users (DEFAULT, FLAGGED for the
@@ -716,12 +754,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let state = HelperRegistrar.migrateAndRegister(
             old: old, new: new,
+            registrationGate: BatteryApp.liveRegistrationGate,
             validateNewBinary: { BatteryAppIDs.staticCodeSatisfies(path: helperExe, requirement: helperDR) },
             onMigrationNotice: { [weak self] in self?.showOneTimeMigrationNotice() },
             logger: { NSLog("battery_app: %@", $0) })
         helperHealth.applyLaunchVerdict(state)
         NSLog("battery_app: energy helper status = \(state) — \(state.guidance)")
-        if state.shouldOpenLoginItems { SMAppService.openSystemSettingsLoginItems() }
+        // QA round 1, F1: every later read of an approved helper (the health model's refresh) re-arms it.
+        loginItemsRearmCancellable = helperHealth.$registration.sink {
+            LoginItemsAutoOpen.rearmIfEnabled(state: $0, defaults: .standard)
+        }
+        // QA round 1, D2: at most once per app version; after that the in-app banner carries the ask.
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        if LoginItemsAutoOpen.claim(state: state, currentVersion: version, defaults: .standard) {
+            SMAppService.openSystemSettingsLoginItems()
+        }
         // The dev-loop trap, closed: a rebuild orphaned the running daemon's executable, so the peer pin
         // can never validate it again. Recycle it through SMAppService (no sudo) — once per launch —
         // and then prove the new process answers.
@@ -984,6 +1031,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             limit: lim,
             paused: engine.isPaused,
             topUpActive: topUpController.isInProgress,
+            topUpCanCancel: topUpController.canCancel,
             commandInFlight: engine.commandInFlight,   // 4.3-fix: mirror the popover's Top Up grey-out
             keepAwakeOn: keepAwakeController.isOn,      // #EI-1: active-preset checkmark + Turn Off item
             keepAwakeActiveDuration: keepAwakeController.session?.duration)
@@ -1256,44 +1304,10 @@ extension AppDelegate: NSPopoverDelegate {
 
 // MARK: - 5.5 Cut 2: LIVE uninstall seams (app-only glue)
 //
-// The coordinator + its ordering proofs are host-app-free in UninstallCoordinator.swift; these live
-// conformances drive the real @MainActor engines and so are app-only (the LiveDaemonService pattern).
-
-/// Restore the charge limit to 100% via the LIVE engine (source `.user` — the scheduler must not fight it).
-@MainActor
-final class LiveLimitRestoring: LimitRestoring {
-    private let engine: ChargeLimitEngine
-    init(engine: ChargeLimitEngine) { self.engine = engine }
-    func restoreFullLimit() async -> CommandOutcome { await engine.userSetLimit(100, source: .user) }
-    func waitUntilIdle() async {
-        // Bounded wait for a concurrent command's `commandInFlight` to clear (the uninstall run is the
-        // sole driver, so this rarely spins). 50 ms × 20 = 1 s cap; then the single retry runs regardless.
-        var spins = 0
-        while engine.commandInFlight && spins < 20 {
-            try? await Task.sleep(nanoseconds: 50_000_000)
-            spins += 1
-        }
-    }
-}
-
-/// Restore Energy Mode to Automatic on ALL sources via the LIVE controller. Validate first (the
-/// controller's validate guard is the one path that does NOT fire the completion — a naive continuation
-/// would hang), then bridge the completion to an awaitable Bool (the Energy-intent precedent).
-@MainActor
-final class LiveEnergyRestoring: EnergyRestoring {
-    private let controller: EnergyModeController
-    init(controller: EnergyModeController) { self.controller = controller }
-    func restoreAutomatic() async -> Bool {
-        let mode = EnergyModeValue.automatic.rawValue
-        let source = EnergySource.all.rawValue
-        guard EnergyModeCommand.validate(mode: mode, source: source) != nil else { return false }
-        return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-            controller.setMode(mode, source: source) { result in
-                if case .success = result { cont.resume(returning: true) } else { cont.resume(returning: false) }
-            }
-        }
-    }
-}
+// The coordinator + its ordering proofs are host-app-free in UninstallCoordinator.swift. The automation
+// quiesce, limit restore and Energy Mode restore moved to app/ChargeControl/UninstallLiveSeams.swift
+// (QA round 1, U1) so their waits are tested. The two below stay: they need no wait and are thin bridges
+// over the helper client's completion and the app's own bundle domain.
 
 /// Clear the repeating sleep/wake schedule. Bridges the SAME privileged `SleepWakeSetter` the controller's
 /// apply path uses, with sleepEnabled:false AND wakeEnabled:false — the helper's validated builder maps

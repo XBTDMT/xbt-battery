@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 /// Sprint 4.3 (SPEC 02-SPEC-phase-43-quick-actions.md sec 4): the PURE menu-builder matrix.
@@ -11,13 +12,13 @@ final class QuickActionsMenuTests: XCTestCase {
 
     /// A fully-capable baseline: supported, set up, verified mode, no pause/top-up, idle engine.
     private func ready(limit: Int? = 80, degraded: Bool = false,
-                       paused: Bool = false, topUpActive: Bool = false,
+                       paused: Bool = false, topUpActive: Bool = false, topUpCanCancel: Bool = false,
                        setupReady: Bool = true, supported: Bool = true,
                        commandInFlight: Bool = false,
                        keepAwakeOn: Bool = false,
                        keepAwakeActiveDuration: KeepAwakeController.Duration? = nil) -> QuickActionsState {
         QuickActionsState(chargeControlSupported: supported, setupReady: setupReady,
-                          degraded: degraded, limit: limit, paused: paused, topUpActive: topUpActive,
+                          degraded: degraded, limit: limit, paused: paused, topUpActive: topUpActive, topUpCanCancel: topUpCanCancel,
                           commandInFlight: commandInFlight,
                           keepAwakeOn: keepAwakeOn, keepAwakeActiveDuration: keepAwakeActiveDuration)
     }
@@ -87,6 +88,11 @@ final class QuickActionsMenuTests: XCTestCase {
 
     func testTopUpActiveDisablesTopUp() {
         XCTAssertEqual(item(QuickActionsMenu.build(ready(topUpActive: true)), .topUp)?.isEnabled, false)
+    }
+
+    func testTopUpActiveDisablesPauseResume() {
+        XCTAssertEqual(item(QuickActionsMenu.build(ready(topUpActive: true)), .toggleCharging)?.isEnabled, false)
+        XCTAssertEqual(item(QuickActionsMenu.build(ready()), .toggleCharging)?.isEnabled, true)
     }
 
     func testCommandInFlightDisablesTopUp() {
@@ -239,5 +245,38 @@ final class QuickActionsMenuTests: XCTestCase {
         for preset in KeepAwakeController.menuDurations {
             XCTAssertTrue(titles.contains(preset.title), "lost preset: \(preset.title)")
         }
+    }
+
+    // MARK: - QA round 1, H2: a greyed Pause / Top Up says why
+
+    func testAGreyedPauseOrTopUpCarriesItsReasonAsAToolTip() {
+        let climbing = QuickActionsMenu.build(ready(topUpActive: true, topUpCanCancel: true))
+        XCTAssertEqual(item(climbing, .toggleCharging)?.toolTip, ChargeStatusStrings.pauseRefusedDuringTopUp)
+        XCTAssertNil(item(climbing, .topUp)?.toolTip)
+        let paused = QuickActionsMenu.build(ready(paused: true))
+        XCTAssertEqual(item(paused, .topUp)?.toolTip, "Resume charging first")
+        XCTAssertNil(item(paused, .toggleCharging)?.toolTip)
+        let normal = QuickActionsMenu.build(ready())
+        XCTAssertNil(item(normal, .toggleCharging)?.toolTip)
+        XCTAssertNil(item(normal, .topUp)?.toolTip)
+    }
+
+    @MainActor
+    func testTheToolTipReachesTheNSMenuItem() {
+        final class Target: NSObject { @objc func act(_ sender: Any?) {} }
+        let menu = QuickActionsMenu.makeMenu(QuickActionsMenu.build(ready(paused: true)),
+                                             target: Target(), action: #selector(Target.act(_:)))
+        XCTAssertEqual(menu.items.first { $0.title == "Top Up to 100%" }?.toolTip, "Resume charging first")
+    }
+
+    // MARK: - QA round 2, C2: the Pause hint names Cancel only when there is one
+
+    func testThePauseHintNamesCancelOnlyWhenCancelExists() {
+        XCTAssertEqual(ChargeStatusStrings.pauseBlockedByTopUpHint(canCancel: true),
+                       "Wait for the Top Up to finish, or cancel it")
+        XCTAssertEqual(ChargeStatusStrings.pauseBlockedByTopUpHint(canCancel: false),
+                       "Wait for the Top Up to finish")   // DRAFT copy
+        let noCancel = QuickActionsMenu.build(ready(topUpActive: true))
+        XCTAssertEqual(item(noCancel, .toggleCharging)?.toolTip, "Wait for the Top Up to finish")
     }
 }

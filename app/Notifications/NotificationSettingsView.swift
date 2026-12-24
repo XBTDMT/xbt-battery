@@ -12,6 +12,9 @@ import AppKit
 private let notificationsSystemSettingsURL = URL(
     string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!
 
+private let inputMonitoringSystemSettingsURL = URL(
+    string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")!
+
 /// View-model bridging the Settings UI to the pure store + the authorization seam. Owns the single
 /// live `LiveNotificationCenter` instance, which it also vends as the coordinator's presenter so one
 /// center both authorizes and posts.
@@ -26,6 +29,13 @@ final class NotificationSettingsModel: ObservableObject {
     @Published var lowBatteryThreshold: Int
     @Published var authState: NotificationAuthState = .notDetermined
     @Published private var enabledByType: [NotificationEventType: Bool]
+    // Spec 33 §5: device alerts and the opt-in Razer read.
+    @Published var deviceLowEnabled: Bool
+    @Published var deviceChargingEnabled: Bool
+    /// nil = each device's own level.
+    @Published var deviceLowThreshold: Int?
+    @Published var razerEnabled: Bool
+    @Published var razerAccess: RazerAccess
 
     init(store: NotificationPreferencesStore = NotificationPreferencesStore(),
          center: (any NotificationAuthorizing & NotificationPresenting) = LiveNotificationCenter()) {
@@ -36,6 +46,11 @@ final class NotificationSettingsModel: ObservableObject {
         self.lowBatteryThreshold = store.lowBatteryThreshold
         self.enabledByType = Dictionary(uniqueKeysWithValues:
             NotificationEventType.allCases.map { ($0, store.isEnabled($0)) })
+        self.deviceLowEnabled = store.deviceLowEnabled
+        self.deviceChargingEnabled = store.deviceChargingEnabled
+        self.deviceLowThreshold = store.deviceLowThreshold
+        self.razerEnabled = store.razerEnabled
+        self.razerAccess = RazerPermission.access()   // a plain read, never a prompt
     }
 
     /// The coordinator posts through the SAME live center instance.
@@ -52,6 +67,39 @@ final class NotificationSettingsModel: ObservableObject {
     func setLowBatteryThreshold(_ value: Int) {
         store.lowBatteryThreshold = value
         lowBatteryThreshold = value
+    }
+
+    func setDeviceLowEnabled(_ on: Bool) {
+        store.deviceLowEnabled = on
+        deviceLowEnabled = on
+    }
+
+    func setDeviceChargingEnabled(_ on: Bool) {
+        store.deviceChargingEnabled = on
+        deviceChargingEnabled = on
+    }
+
+    func setDeviceLowThreshold(_ value: Int?) {
+        store.deviceLowThreshold = value
+        deviceLowThreshold = value
+    }
+
+    /// Turning this switch on is the ONLY path that may ask for Input Monitoring, and only while the user
+    /// has not decided. A denied state still stores "on": the read starts once access is granted.
+    func setRazerEnabled(_ on: Bool) {
+        store.razerEnabled = on
+        razerEnabled = on
+        guard on else { return }
+        refreshRazerAccess()
+        if razerAccess == .notDetermined {
+            _ = RazerPermission.request()
+            refreshRazerAccess()
+        }
+    }
+
+    /// Re-read Input Monitoring — never prompts.
+    func refreshRazerAccess() {
+        razerAccess = RazerPermission.access()
     }
 
     /// Flipping the master toggle is the ONLY explicit act that may request authorization (SPEC sec 1).
@@ -113,6 +161,7 @@ struct NotificationSettingsView: View {
                             Text("\(pct)%").tag(pct)
                         }
                     }
+                    .accessibilityLabel("Mac warn at")   // QA round 1, H3 — DRAFT copy
                     // #EI-4 / C4. Opt-in and OFF by default: the popover Temperature row is the
                     // always-available, non-interrupting surface, and this only fires on the rising
                     // edge of a genuine heat episode (42 °C, re-armed below 37 °C).
@@ -120,6 +169,8 @@ struct NotificationSettingsView: View {
                     eventToggle("Charge control problems", .setupProblem)
                 }
                 .disabled(model.authState == .denied)
+
+                devicesSection
             }
 
             Section {
@@ -132,7 +183,64 @@ struct NotificationSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear { model.refreshAuth() }
+        .onAppear {
+            model.refreshAuth()
+            model.refreshRazerAccess()
+        }
+        // A window left open does not "appear" again on the way back from System Settings.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refreshRazerAccess()
+        }
+    }
+
+    private var devicesSection: some View {
+        Section {
+            // Not on the Section: the footer's Input Monitoring link stays usable while notifications are
+            // denied. The header and the captions dim with the controls.
+            Group {
+                Toggle("A device's battery is low", isOn: Binding(
+                    get: { model.deviceLowEnabled },
+                    set: { model.setDeviceLowEnabled($0) }))
+                .toggleStyle(.switch)
+                Picker("Warn at", selection: Binding(
+                    get: { model.deviceLowThreshold },
+                    set: { model.setDeviceLowThreshold($0) })) {
+                    Text("Each device's own level").tag(Int?.none)
+                    ForEach([10, 15, 20, 25, 30], id: \.self) { pct in
+                        Text("\(pct)%").tag(Int?.some(pct))
+                    }
+                }
+                .accessibilityLabel("Devices warn at")   // QA round 1, H3 — DRAFT copy
+                Toggle("A device starts charging or is fully charged", isOn: Binding(
+                    get: { model.deviceChargingEnabled },
+                    set: { model.setDeviceChargingEnabled($0) }))
+                .toggleStyle(.switch)
+                Toggle("Read my Razer mouse's battery", isOn: Binding(
+                    get: { model.razerEnabled },
+                    set: { model.setRazerEnabled($0) }))
+                .toggleStyle(.switch)
+            }
+            .disabled(model.authState == .denied)
+        } header: {
+            Text("Devices")
+                .disabled(model.authState == .denied)
+        } footer: {
+            if model.razerAccess == .denied {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Input Monitoring is off for Battery, so the Razer isn't read.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .disabled(model.authState == .denied)
+                    Button("Open Input Monitoring Settings…") {
+                        NSWorkspace.shared.open(inputMonitoringSystemSettingsURL)
+                    }
+                    .buttonStyle(.link)
+                }
+            } else {
+                Text("Reading a Razer mouse needs Input Monitoring. macOS words it as receiving keystrokes; Battery only asks the mouse for its battery.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .disabled(model.authState == .denied)
+            }
+        }
     }
 
     @ViewBuilder

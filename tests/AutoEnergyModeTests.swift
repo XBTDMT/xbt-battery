@@ -201,6 +201,27 @@ final class AutoEnergyModeTests: XCTestCase {
         XCTAssertTrue(runner.autoNote?.contains("Low Power") ?? false, "disclosure publishes on success")
     }
 
+    /// R5: during uninstall the runner drives nothing, and its baselines and note stay as they were.
+    func testASuspendedRunnerDrivesNoSet() {
+        let box = ConditionsBox(soc: 50, plugged: false, mode: .automatic)
+        let setter = MockAutoSetter(box: box)
+        let runner = makeRunner(box: box, setter: setter)
+        runner.enabled = true
+        runner.suspendAutomation()
+        XCTAssertTrue(runner.automationSuspended)
+        box.soc = 15
+        runner.evaluate()
+        XCTAssertTrue(setter.calls.isEmpty)
+        XCTAssertNil(runner.autoNote)
+        XCTAssertEqual(runner.lastBattery, .automatic)
+
+        runner.resumeAutomation()
+        XCTAssertFalse(runner.automationSuspended)
+        runner.evaluate()
+        XCTAssertEqual(setter.calls.count, 1)
+        XCTAssertEqual(setter.calls.first?.mode, 1)         // .low
+    }
+
     /// Option 3 BRANCH B (sec 15.1): a manual choice OUTSIDE protection stands — auto does not fight it,
     /// and the persistent status names the standing manual choice.
     func testRunner_manualChange_outsideProtection_standsViaBranchB() {
@@ -901,5 +922,29 @@ final class AutoEnergyModeTests: XCTestCase {
         c.setMode(2, source: 1)                             // existing picker call shape — byte-unchanged
         XCTAssertEqual(c.lastReadback, "2")
         XCTAssertNil(c.lastError)
+    }
+    // MARK: - QA round 1, T3: an unread power source drives nothing
+
+    func testRunner_unknownPowerSourceDrivesNoSet() {
+        let box = ConditionsBox(soc: 15, plugged: false, mode: .automatic)   // battery-low → would drive Low
+        let setter = MockAutoSetter(box: box)
+        let suite = "AutoEnergyModeTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        var pluggedRead: Bool? = nil
+        let runner = AutoEnergyModeRunner(setter: setter, conditions: {
+            AutoEnergyConditions(thermal: box.thermal, soc: box.soc, plugged: pluggedRead,
+                                 highAvailable: box.highAvailable, currentSourceMode: box.mode,
+                                 inactiveSourceMode: box.inactiveSourceMode)
+        }, defaults: defaults, enabledKey: "auto.energy.enabled")
+        runner.enabled = true
+        runner.evaluate()
+        XCTAssertEqual(setter.calls.count, 0, "no source is known, so no source is set")
+        XCTAssertNil(runner.lastBattery)
+        XCTAssertNil(runner.lastCharger)
+
+        pluggedRead = false
+        runner.evaluate()
+        XCTAssertEqual(setter.calls.map(\.source), [0], "a read 'on battery' drives the battery source as before")
     }
 }

@@ -76,7 +76,9 @@ enum AutoEnergyPolicy {
 struct AutoEnergyConditions {
     let thermal: ThermalLevel   // sec 11: the live system thermal level (Phase 2 trigger)
     let soc: Int?
-    let plugged: Bool
+    /// nil when the power source was not read (QA round 1, T3): the runner then makes no decision,
+    /// because the active source (charger vs battery) is unknown.
+    let plugged: Bool?
     let highAvailable: Bool     // sec 12: the live High-Power hardware fact (gates the Phase 3 branch)
     let currentSourceMode: EnergyMode    // the ACTIVE source's live mode (the Option 3 BRANCH baseline)
     let inactiveSourceMode: EnergyMode   // sec 13: the INACTIVE source's live mode (the release HARD-LIMIT guard)
@@ -162,6 +164,12 @@ final class AutoEnergyModeRunner: ObservableObject {
     /// The runner's own in-flight bit so it never issues overlapping sets (which the controller would
     /// drop anyway); a newer edge during a set is deferred and picked up by the completion's re-evaluate.
     private var inFlight = false
+    var isSetInFlight: Bool { inFlight }
+
+    /// True while an uninstall holds the runner: it drives no set.
+    private(set) var automationSuspended = false
+    func suspendAutomation() { automationSuspended = true }
+    func resumeAutomation() { automationSuspended = false }
 
     /// The (source, desired) of the most recent attempt that did NOT succeed (honest failure or drop).
     /// Blocks an immediate identical re-drive within the same synchronous re-evaluate (so a persistent
@@ -188,15 +196,19 @@ final class AutoEnergyModeRunner: ObservableObject {
     /// opt-in/enable transition; and INTERNALLY (`afterSet`) by every set completion, to catch a newer
     /// edge / recover a dropped set without waiting for an unrelated trigger.
     func evaluate(afterSet: Bool = false) {
+        guard !automationSuspended else { return }   // the note and the baselines stay as they are
         guard enabled else { autoNote = nil; isHolding = false; return }
         if !afterSet { recentlyFailed = nil }   // a fresh external trigger → allow one retry
 
         let c = liveConditions()
-        let activeSource: EnergySource = c.plugged ? .charger : .battery
-        let inactiveSource: EnergySource = c.plugged ? .battery : .charger
+        // T3: an unread power source selects no source to act on — the same "never act on an unread
+        // input" rule as the unread active mode below. The note and the baselines stay as they are.
+        guard let plugged = c.plugged else { return }
+        let activeSource: EnergySource = plugged ? .charger : .battery
+        let inactiveSource: EnergySource = plugged ? .battery : .charger
         // The High branch's three preconditions collapsed into ONE boolean (sec 12): plugged AND the
         // hardware fact AND the second opt-in.
-        let highAllowed = c.plugged && c.highAvailable && highWhenPluggedEnabled
+        let highAllowed = plugged && c.highAvailable && highWhenPluggedEnabled
         let (desired, newEngaged) = AutoEnergyPolicy.evaluate(thermal: c.thermal, soc: c.soc,
                                                               highAllowed: highAllowed, lowEngaged: lowEngaged)
         lowEngaged = newEngaged

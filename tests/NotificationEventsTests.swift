@@ -39,6 +39,13 @@ final class NotificationEventsTests: XCTestCase {
 
     // MARK: top-up complete — ONLY a .topUp revert that actually REACHED 100% (honesty, SPEC sec 4).
 
+    /// A restore that gave up leaves the limit at 100: `.reverting` to `.idle`, but nothing was restored.
+    func testAGiveUpWithTheLimitStill100PostsNoTopUpComplete() {
+        XCTAssertNil(NotificationEvents.topUpComplete(source: .topUp, restoredLimit: 100, reachedFull: true))
+        XCTAssertEqual(NotificationEvents.topUpComplete(source: .topUp, restoredLimit: 80, reachedFull: true)?.kind,
+                       .topUpComplete(restored: 80))
+    }
+
     func testTopUpCompleteOnlyForFullTopUpRevert() {
         // Genuine full completion (reached 100 on AC, .topUp revert) → event.
         let e = NotificationEvents.topUpComplete(source: .topUp, restoredLimit: 80, reachedFull: true)
@@ -121,5 +128,27 @@ final class NotificationEventsTests: XCTestCase {
 
         XCTAssertNil(NotificationDecision.shouldNotify(event: userEvent, prefs: prefs, lastNotified: [:], now: now))
         XCTAssertNotNil(NotificationDecision.shouldNotify(event: scheduleEvent, prefs: prefs, lastNotified: [:], now: now))
+    }
+
+    // MARK: Mac battery latch — re-arm only on known evidence (a DarkWake's unread sample is none).
+
+    func testLowBatteryLatchHoldsThroughUnknownSamples() {
+        XCTAssertFalse(NotificationEvents.lowBatteryRearms(onAC: nil, soc: nil, threshold: 20))
+        XCTAssertFalse(NotificationEvents.lowBatteryRearms(onAC: false, soc: 22, threshold: 20))
+        XCTAssertTrue(NotificationEvents.lowBatteryRearms(onAC: false, soc: 25, threshold: 20))
+        XCTAssertFalse(NotificationEvents.lowBatteryRearms(onAC: true, soc: 15, threshold: 20))
+    }
+
+    /// A load above the adapter reads `.discharging` while plugged in, so being on AC must not re-arm.
+    func testLowBatteryDoesNotRearmOnACAlone() {
+        XCTAssertFalse(NotificationEvents.lowBatteryRearms(onAC: true, soc: 19, threshold: 20))
+        XCTAssertTrue(NotificationEvents.lowBatteryRearms(onAC: true, soc: 25, threshold: 20))
+    }
+
+    func testFullyChargedLatchHoldsAtFull() {
+        XCTAssertFalse(NotificationEvents.fullyChargedRearms(onAC: true, soc: 100))
+        XCTAssertFalse(NotificationEvents.fullyChargedRearms(onAC: nil, soc: 99))
+        XCTAssertTrue(NotificationEvents.fullyChargedRearms(onAC: false, soc: 100))
+        XCTAssertTrue(NotificationEvents.fullyChargedRearms(onAC: true, soc: 95))
     }
 }

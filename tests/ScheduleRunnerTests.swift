@@ -96,6 +96,43 @@ final class ScheduleRunnerTests: XCTestCase {
         XCTAssertEqual(store.loadFired().count, 1, "occurrence recorded for idempotence")
     }
 
+    // MARK: - uninstall suspension (R5)
+
+    /// `start()` has already marked the occurrence fired and queued its Set before the suspension lands.
+    /// Neither `stop()` nor the `recompute` guard can take that back, so the queued work checks too.
+    func testASuspendedRunnerFiresNoRule() async {
+        let (runner, engine, mock, _, pacer, _) = await makeRunner(rules: [A], enabled: true,
+                                                                   now: date(2026, 6, 10, 22, 1), baseline: 100)
+        runner.start()
+        runner.suspendAutomation()                      // before the queued Set has run
+        XCTAssertTrue(runner.automationSuspended)
+        XCTAssertFalse(pacer.isRunning)
+        runner.recompute(.wake)
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertFalse(mock.invocationNames.contains("Battery Limit 80"))
+
+        mock.script([.init(.success(stdout: "")), .init(.success(stdout: ""), file: "80")])
+        runner.resumeAutomation()
+        XCTAssertFalse(runner.automationSuspended)
+        await drain(until: engine.limit == .known(80), "resume should fire the due rule")
+    }
+
+    func testResumeAfterSuspendReFiresTheDueRule() async {
+        let (runner, engine, mock, _, _, store) = await makeRunner(rules: [A], enabled: true,
+                                                                   now: date(2026, 6, 10, 22, 1), baseline: 100)
+        runner.start()
+        XCTAssertEqual(store.loadFired().count, 1, "marked fired before the Set is issued")
+        runner.suspendAutomation()
+        await drain(until: store.loadFired().isEmpty, "the dropped Set must not consume the occurrence")
+        XCTAssertFalse(mock.invocationNames.contains("Battery Limit 80"))
+
+        mock.script([.init(.success(stdout: "")), .init(.success(stdout: ""), file: "80")])
+        runner.resumeAutomation()
+        await drain(until: engine.limit == .known(80), "resume should re-fire it")
+        XCTAssertEqual(mock.invocationNames.filter { $0 == "Battery Limit 80" }.count, 1)
+        XCTAssertEqual(store.loadFired().count, 1)
+    }
+
     func testRecomputeProceedsInDegradedViaIsOperational() async {
         // The bug: the schedule was gated strict on .ready, so on macOS 27 (.readyDegraded) it never ran.
         // Wired to setupFlow.isOperational, a degraded-but-set-up flow proceeds (the schedule only SETS).

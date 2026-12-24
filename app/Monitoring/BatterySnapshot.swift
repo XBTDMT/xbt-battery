@@ -76,6 +76,16 @@ extension BatterySnapshot {
         let diagnosticsDidRead = cycleCount != nil || voltageVolts != nil || designCapacity_mAh != nil
         return diagnosticsDidRead ? .unsupportedByOS : .notYetRead
     }
+
+    /// QA round 1, T3: on AC as a three-state. nil when the power source was not read — an unread
+    /// source is neither "plugged in" nor "on battery" (`powerSource == .ac` made it "on battery").
+    var onAC: Bool? {
+        switch powerSource {
+        case .ac:      return true
+        case .battery: return false
+        case .unknown: return nil
+        }
+    }
 }
 
 /// Keep the spec's unqualified `PowerSource` / `EnergyMode` names usable module-wide while the

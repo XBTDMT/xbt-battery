@@ -236,6 +236,8 @@ final class HelperHealthModel: ObservableObject {
     private let probe: any HelperDaemonProbing
     /// Seam for the between-attempt wait in `restartDaemon` (tests inject a no-op).
     private let pause: @Sendable (TimeInterval) async -> Void
+    /// R7: a restart re-registers, so it asks the same question registration does. No default.
+    private let registrationGate: () -> RegistrationGate
 
     /// The probe defaults to the LIVE one because `BatteryApp` constructs this model and cannot pass a
     /// stub; tests inject `HelperDaemonProbing` explicitly.
@@ -244,11 +246,13 @@ final class HelperHealthModel: ObservableObject {
          probe: any HelperDaemonProbing = LiveHelperDaemonProbe(),
          pause: @escaping @Sendable (TimeInterval) async -> Void = { seconds in
              try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-         }) {
+         },
+         registrationGate: @escaping () -> RegistrationGate) {
         self.service = service
         self.registration = launchVerdict
         self.probe = probe
         self.pause = pause
+        self.registrationGate = registrationGate
         self.daemonImage = probe.read()
     }
 
@@ -261,14 +265,14 @@ final class HelperHealthModel: ObservableObject {
     /// Re-read the live registration status on popover-open (mirrors LoginItemModel.refresh()) so a
     /// post-launch approval clears the "approve" nag. A hard, sticky verdict a raw status read cannot
     /// re-derive (.signatureMismatch / .needsManualReset — a signing/stuck problem needing a rebuild or
-    /// sfltool + reboot) is preserved.
+    /// sfltool + reboot; .untrustedLocation — needs the installed copy) is preserved.
     func refresh() {
         // The image read happens FIRST and unconditionally: the sticky early-return below guards a
         // REGISTRATION re-read, and letting it also skip the probe would leave a signature-mismatch
         // build permanently blind to the daemon it is talking to.
         daemonImage = probe.read()
         switch registration {
-        case .signatureMismatch, .needsManualReset:
+        case .signatureMismatch, .needsManualReset, .untrustedLocation:
             return
         case .enabled, .requiresApproval, .notRegistered, .notFound:
             registration = HelperRegistrar.uiState(for: service.statusValue)
@@ -368,6 +372,16 @@ final class HelperHealthModel: ObservableObject {
     }
 
     private func recycle(logger: @Sendable (String) -> Void) async -> HelperRestartOutcome {
+        // Before the unregister: a copy that may not register must not tear the running daemon down.
+        switch registrationGate() {
+        case .permitted:
+            break
+        case .permittedDebugOverride(let reason):
+            logger("DEBUG build: registering the helper from a copy that is not root-owned — \(reason)")
+        case .refused(let reason):
+            logger("restart refused — \(reason)")
+            return .failed("restart refused — \(reason)")
+        }
         do {
             try service.unregister()
             logger("restart: unregistered (status now \(service.statusValue))")

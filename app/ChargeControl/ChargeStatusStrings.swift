@@ -147,6 +147,15 @@ enum ChargeStatusStrings {
     // amendment the review required, not polish. Each says the condition, what it means for the pack,
     // and where Resume lands.
 
+    /// Engine note when Pause is refused because a Top Up is active.
+    static let pauseRefusedDuringTopUp = "Wait for the Top Up to finish, or cancel it"
+    /// The greyed Pause's hover and VoiceOver text during a Top Up.
+    static func pauseBlockedByTopUpHint(canCancel: Bool) -> String {
+        canCancel ? pauseRefusedDuringTopUp : "Wait for the Top Up to finish"   // the short one is DRAFT copy
+    }
+    /// Why Top Up is refused (and greyed) while charging is paused.
+    static let topUpRefusedWhilePaused = "Resume charging first"
+
     /// The IDLE surface — under the Pause/Resume button, standing, from launch. The disclosure has to be
     /// here and not only after the Resume click: the user decides whether to press it.
     static let pauseRestorePointLostCaveat =

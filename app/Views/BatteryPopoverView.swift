@@ -478,6 +478,10 @@ struct BatteryPopoverView: View {
                     Task { _ = engine.isPaused ? await engine.resume() : await engine.pause() }
                 }
                 .fixedSize()
+                .disabled(topUp.isInProgress)   // the engine refuses Pause while a Top Up is active
+                .help(topUp.isInProgress ? ChargeStatusStrings.pauseBlockedByTopUpHint(canCancel: topUp.canCancel) : "")
+                .accessibilityHint(topUp.isInProgress
+                    ? ChargeStatusStrings.pauseBlockedByTopUpHint(canCancel: topUp.canCancel) : "")
                 if topUp.isInProgress {
                     // the climb pill: live SoC → 100, plus its only exit (C9)
                     HStack(spacing: 3) {
@@ -490,6 +494,8 @@ struct BatteryPopoverView: View {
                     DSTextAction(title: "Top up") { Task { await topUp.topUp() } }
                         .fixedSize()
                         .disabled(engine.isPaused)
+                        .help(engine.isPaused ? ChargeStatusStrings.topUpRefusedWhilePaused : "")
+                        .accessibilityHint(engine.isPaused ? ChargeStatusStrings.topUpRefusedWhilePaused : "")
                 }
             }
             .disabled(engine.commandInFlight)

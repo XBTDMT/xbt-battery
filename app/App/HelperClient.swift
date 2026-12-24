@@ -173,6 +173,23 @@ final class HelperClient: ObservableObject {
         }
     }
 
+    /// QA round 1, U2: the uninstall preflight's awaitable round trip. True only when the helper
+    /// replied; an error, no proxy, or no reply by `fastCallTimeout` is false. Same bounded call and
+    /// same latch side effects as `ping()` (a pong clears the latch, a failure sets it); the timeout
+    /// does not drop the connection, for the reason given on `ping()`.
+    func pingAnswered() async -> Bool {
+        await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            guard let (proxy, gate) = beginCall(timeout: Self.fastCallTimeout,
+                                                dropConnectionOnTimeout: false,
+                                                fail: { _ in cont.resume(returning: false) }) else { return }
+            proxy.ping { @Sendable [weak self, gate] pong in
+                guard gate.claim() else { return }
+                self?.reportPong(pong)
+                cont.resume(returning: true)
+            }
+        }
+    }
+
     /// Whether a popover open should re-test reachability. TRUE only while the latch is set, so a healthy
     /// helper costs nothing and B4's saving is preserved; a latched one is re-tested once per open and
     /// self-heals the moment the helper answers. Separated from the action so the POLICY is testable
@@ -305,6 +322,11 @@ final class HelperClient: ObservableObject {
 
 // STAGE 3: HelperClient is the production `EnergyModeSetter` (the seam EnergyModeController drives).
 extension HelperClient: EnergyModeSetter {}
+
+// QA round 1, U2: HelperClient is the uninstall's live helper preflight.
+extension HelperClient: HelperPreflighting {
+    func helperAnswers() async -> Bool { await pingAnswered() }
+}
 
 // STAGE 4: HelperClient is the production `TaskEnergyCollecting` (the seam SustainedEnergySource drives).
 extension HelperClient: TaskEnergyCollecting {}

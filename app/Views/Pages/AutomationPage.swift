@@ -77,6 +77,7 @@ struct AutomationPage: View {
                 DSPageHeader(title: "Automation") {
                     Text(headerLine).font(.system(size: 13).monospacedDigit())
                         .foregroundStyle(DSSurface.text2).lineLimit(1)
+                        .accessibilityLabel(AutomationPageModel.headerAccessibilityLabel(headerLine))
                 }
                 Spacer(minLength: 4)   // ISSUE-12 lever 2: a 4 pt floor (the default is the ≈ 8 pt system spacing)
                 // Owner (walkthrough): "you can't tell each section apart" — quiet 12 pt labels name the
@@ -378,7 +379,7 @@ struct AutomationPage: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(time) \(title)\(caption.isEmpty ? "" : ", \(caption)")")
+        .accessibilityLabel(AutomationPageModel.rowAccessibilityLabel(time: time, title: title, caption: caption))
         .accessibilityHint("Edit")
     }
 

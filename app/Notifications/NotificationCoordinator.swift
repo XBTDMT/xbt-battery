@@ -50,7 +50,7 @@ final class NotificationCoordinator {
                engine: ChargeLimitEngine,
                topUp: TopUpController,
                snapshots: AnyPublisher<BatterySnapshot, Never>,
-               reading: @escaping () -> (onAC: Bool, soc: Int?),
+               reading: @escaping () -> (onAC: Bool?, soc: Int?),
                hudWouldShowSchedule: @escaping () -> Bool = { false }) {
         self.hudWouldShowSchedule = hudWouldShowSchedule
 
@@ -97,6 +97,16 @@ final class NotificationCoordinator {
             }
             .store(in: &cancellables)
 
+        // QA round 1, T2: a Top Up that gave up restoring the limit (the popover note is in memory only).
+        topUp.$lastRestoreGiveUp
+            .compactMap { $0 }
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] giveUp in
+                MainActor.assumeIsolated { self?.emit(NotificationEvents.topUpRestoreGaveUp(limit: giveUp.limit)) }
+            }
+            .store(in: &cancellables)
+
         // Setup / automation problem: a broken-control command status.
         engine.confirm.$status
             .receive(on: RunLoop.main)
@@ -108,19 +118,20 @@ final class NotificationCoordinator {
 
     // MARK: - handlers
 
-    private func evaluateTelemetry(state: TelemetryChargeState, onAC: Bool, soc: Int?, engine: ChargeLimitEngine) {
-        // Fully charged — once per charge session: emit on the rising edge, re-arm (clear the ledger)
-        // when the full episode ends, so the next session can fire again.
-        if let e = NotificationEvents.fullyCharged(onAC: onAC, soc: soc, state: state) {
-            emit(e)
-        } else {
+    private func evaluateTelemetry(state: TelemetryChargeState, onAC: Bool?, soc: Int?, engine: ChargeLimitEngine) {
+        // Fully charged — once per episode: emit while unlatched, re-arm only on known evidence that
+        // the episode ended, so the next session can fire again.
+        if let e = NotificationEvents.fullyCharged(onAC: onAC == true, soc: soc, state: state) {
+            emitOncePerEpisode(e)
+        } else if NotificationEvents.fullyChargedRearms(onAC: onAC, soc: soc) {
             rearm(.fullyCharged)
         }
 
-        // Low battery — same session-latch shape (re-armed when no longer low/discharging).
-        if let e = NotificationEvents.lowBattery(state: state, soc: soc, threshold: store.prefs.lowBatteryThreshold) {
-            emit(e)
-        } else {
+        // Low battery — same latch shape (re-armed only once clear of the threshold).
+        let threshold = store.prefs.lowBatteryThreshold
+        if let e = NotificationEvents.lowBattery(state: state, soc: soc, threshold: threshold) {
+            emitOncePerEpisode(e)
+        } else if NotificationEvents.lowBatteryRearms(onAC: onAC, soc: soc, threshold: threshold) {
             rearm(.lowBattery)
         }
 
@@ -145,7 +156,7 @@ final class NotificationCoordinator {
     }
 
     private func onTopUpPhase(_ phase: TopUpController.Phase, engine: ChargeLimitEngine,
-                              reading: () -> (onAC: Bool, soc: Int?)) {
+                              reading: () -> (onAC: Bool?, soc: Int?)) {
         defer { lastTopUpPhase = phase }
         guard lastTopUpPhase == .reverting, phase == .idle else { return }
         // The revert leg restores the limit for full/unplug/TTL/cancel alike; only a climb that hit
@@ -153,7 +164,7 @@ final class NotificationCoordinator {
         // never claim "Topped up to 100%" for an abort (SPEC sec 4 honesty). Matches TopUpController's
         // own full trigger (SoC ≥ 100 on AC).
         let r = reading()
-        let reachedFull = r.onAC && (r.soc ?? 0) >= 100
+        let reachedFull = r.onAC == true && (r.soc ?? 0) >= 100
         emit(NotificationEvents.topUpComplete(source: engine.lastCommandSource,
                                               restoredLimit: engine.limit.knownValue,
                                               reachedFull: reachedFull))
@@ -185,7 +196,15 @@ final class NotificationCoordinator {
         guard let plan = NotificationDecision.shouldNotify(
             event: event, prefs: store.prefs, lastNotified: dispatcher.lastNotified, now: n) else { return }
         let key = NotificationDecision.cooldownKey(for: event.kind)
+        guard dispatcher.begin(key) else { return }
         Task { [dispatcher = self.dispatcher] in await dispatcher.dispatch(plan, key: key, now: n) }
+    }
+
+    /// Low and full are re-evaluated on every sample while their condition holds, so a cooldown
+    /// alone would post again each time it expired. A confirmed post silences them until `rearm`.
+    private func emitOncePerEpisode(_ event: NotificationEvent) {
+        guard !dispatcher.isLatched(NotificationDecision.cooldownKey(for: event.kind)) else { return }
+        emit(event)
     }
 
     /// Clear a session latch so the kind can fire again next time its condition rises.

@@ -292,20 +292,21 @@ final class KeepAwakeController: ObservableObject {
     }
 
     /// Power-source change: a `.whileOnAC` session releases on unplug; other sessions are unaffected.
-    func powerSourceChanged(onAC: Bool) {
-        guard !onAC, session?.duration == .whileOnAC else { return }
+    /// nil is an unread source, not an unplug.
+    func powerSourceChanged(onAC: Bool?) {
+        guard onAC == false, session?.duration == .whileOnAC else { return }
         end(.unplugged)
     }
 
     /// Safety floor: an active session auto-releases when the battery falls below
     /// lowBatteryFloorPercent while on battery. A no-op on AC (nothing to guard), when off, at or
-    /// above the floor, or on a nil reading (a missing reading must never silently drop the session).
+    /// above the floor, or on a nil percent or power source (a missing reading must never silently drop the session).
     /// Reuses the shared `end()` teardown, so it is the same generation-guarded release as a manual
     /// off — and it names itself (`.lowBattery`) instead of ending the session anonymously.
     /// (Audit note: macOS 27 has already nulled other AppleSmartBattery fields once, so a nil percent
     /// is not hypothetical — failing OPEN on nil is deliberate and stays.)
-    func batteryLevelChanged(percent: Int?, onAC: Bool) {
-        guard !onAC, let p = percent, p < Self.lowBatteryFloorPercent, session != nil else { return }
+    func batteryLevelChanged(percent: Int?, onAC: Bool?) {
+        guard onAC == false, let p = percent, p < Self.lowBatteryFloorPercent, session != nil else { return }
         end(.lowBattery)
     }
 

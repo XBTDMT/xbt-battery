@@ -19,6 +19,13 @@ final class AutomationPageModelTests: XCTestCase {
         XCTAssertEqual(AutomationPageModel.headerLine(next: nil, ruleCount: 0), "no rules")
     }
 
+    // QA round 2, C5: VoiceOver reads the arrow as "right arrow".
+    func testHeaderIsSpokenWithToInsteadOfTheArrow() {
+        let line = AutomationPageModel.headerLine(next: ChargeRule(hour: 18, minute: 0, limit: 95), ruleCount: 4)
+        XCTAssertEqual(AutomationPageModel.headerAccessibilityLabel(line), "next 18:00 to 95% · 4 of 4 rules")
+        XCTAssertEqual(AutomationPageModel.headerAccessibilityLabel("no rules"), "no rules")
+    }
+
     // MARK: - timeline geometry
 
     func testFractionAndClamp() {
@@ -307,5 +314,16 @@ final class AutomationPageModelTests: XCTestCase {
         XCTAssertFalse(AutomationPageModel.hasContentBelow(contentTop: -40, contentHeight: 500, viewport: 470))
         // content fits → off
         XCTAssertFalse(AutomationPageModel.hasContentBelow(contentTop: 0, contentHeight: 470, viewport: 470))
+    }
+
+    // MARK: - QA round 1, H4: VoiceOver never reads the arrow
+
+    func testARuleRowsAccessibilityLabelSaysLimitTo() {
+        XCTAssertEqual(AutomationPageModel.rowAccessibilityLabel(time: "07:30", title: "Limit → 100%", caption: "next"),
+                       "07:30, limit to 100%, next")
+        XCTAssertEqual(AutomationPageModel.rowAccessibilityLabel(time: "07:30", title: "Limit → 80%", caption: ""),
+                       "07:30, limit to 80%")
+        XCTAssertEqual(AutomationPageModel.rowAccessibilityLabel(time: "22:00", title: "Sleep", caption: "daily"),
+                       "22:00, Sleep, daily")
     }
 }

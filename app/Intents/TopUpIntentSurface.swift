@@ -12,6 +12,8 @@ import Foundation
 /// conformer is `TopUpController`; tests inject a recording mock), mirroring `ChargeLimitSetting`.
 @MainActor
 protocol TopUpStarting: AnyObject {
+    /// True while an uninstall holds the controller, which refuses every start.
+    var automationSuspended: Bool { get }
     func topUp() async -> TopUpController.StartOutcome
 }
 
@@ -33,6 +35,7 @@ final class TopUpIntentSurface {
         case pausedFirst        // charging is paused, resume before topping up
         case notReady           // readiness did not settle, or the limit is still unknown after it settled
         case couldNotStart      // the start Set did not take (abort, nothing to climb)
+        case uninstalling       // refused: an uninstall holds the automation
         case notSetUp           // charge control's shortcuts are absent or automation blocked
     }
 
@@ -64,7 +67,7 @@ final class TopUpIntentSurface {
         case .alreadyInProgress: return .alreadyInProgress
         case .refusedPaused:     return .pausedFirst
         case .notReady:          return .notReady   // limit still unknown even after the gate settled (fresh install)
-        case .couldNotStart:     return .couldNotStart
+        case .couldNotStart:     return topUp.automationSuspended ? .uninstalling : .couldNotStart
         }
     }
 }

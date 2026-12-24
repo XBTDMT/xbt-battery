@@ -26,7 +26,8 @@ struct PhoneSyncReading: Equatable, Sendable {
     /// "iPhone18,2"
     let productType: String
     let percent: Int
-    let charging: Bool
+    /// nil when the phone did not answer the key (absence is not "not charging").
+    let charging: Bool?
     /// nil when the phone did not answer the key (absence is not "unplugged").
     let externalConnected: Bool?
     /// MobileDevice interface type 2 = Wi-Fi, 1 = USB.
@@ -135,7 +136,7 @@ final class LiveMobileDevicePhoneReader: PhoneSyncReadable {
             name: (value(nil, "DeviceName") as? String) ?? "iPhone",
             productType: (value(nil, "ProductType") as? String) ?? "",
             percent: max(0, min(100, pct)),
-            charging: int(value("com.apple.mobile.battery", "BatteryIsCharging")) == 1,
+            charging: int(value("com.apple.mobile.battery", "BatteryIsCharging")).map { $0 == 1 },
             // An unanswered key stays nil — absence is not "not plugged in".
             externalConnected: int(value("com.apple.mobile.battery", "ExternalConnected")).map { $0 == 1 },
             viaWiFi: iface == PhoneBatteryModel.wifiInterfaceType,

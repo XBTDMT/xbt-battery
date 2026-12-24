@@ -18,10 +18,11 @@ final class SMCDeadGateTests: XCTestCase {
     private var gateScript: URL { repoRoot.appendingPathComponent("scripts/smc-dead-gate.sh") }
     private var projectYml: URL { repoRoot.appendingPathComponent("project.yml") }
 
-    private func runGate(_ args: [String]) -> (status: Int32, output: String) {
+    private func runGate(_ args: [String], environment: [String: String]? = nil) -> (status: Int32, output: String) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
         p.arguments = [gateScript.path] + args
+        if let environment { p.environment = environment }
         let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
         do { try p.run() } catch { return (-1, "spawn failed: \(error)") }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
@@ -94,5 +95,29 @@ final class SMCDeadGateTests: XCTestCase {
         }
         let r = runGate([binURL.path, projectYml.path])
         XCTAssertNotEqual(r.status, 0, "full gate must FAIL on an SMC-bearing binary (b/c/d teeth).\n\(r.output)")
+    }
+
+    /// QA round 1, G1: the binary checks fail CLOSED. A broken `otool` (exit 1, no output) used to
+    /// pass (c), the IOKit-link proof, because empty output read as "no IOKit link". A PATH shim
+    /// makes `otool` exit 1; the gate must exit non-zero with (c) FAIL.
+    func testBrokenOtoolFailsCheckC() throws {
+        let shimDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("gate-shim-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: shimDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: shimDir) }
+        let shim = shimDir.appendingPathComponent("otool")
+        try "#!/bin/sh\nexit 1\n".write(to: shim, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shim.path)
+
+        // Any Mach-O works: the shim breaks (c) whatever the binary is.
+        let bin = "/usr/bin/true"
+
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = shimDir.path + ":" + (env["PATH"] ?? "/usr/bin:/bin")
+        let r = runGate([bin, projectYml.path], environment: env)
+        XCTAssertNotEqual(r.status, 0, "a broken otool must fail the gate.\n\(r.output)")
+        let cLine = r.output.split(separator: "\n").first { $0.contains("(c)") } ?? ""
+        XCTAssertTrue(cLine.contains("FAIL"), "check (c) must FAIL when otool exits 1.\n\(r.output)")
+        XCTAssertTrue(cLine.contains("otool -L exited 1"), "the reason names the broken tool.\n\(r.output)")
     }
 }

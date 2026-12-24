@@ -45,4 +45,35 @@ final class NotificationDispatcherTests: XCTestCase {
         dispatcher.rearm("k")
         XCTAssertNil(dispatcher.lastNotified["k"])
     }
+
+    func testBeginRefusesAKeyAlreadyInFlight() async {
+        let d = NotificationDispatcher(presenter: MockPresenter(succeeds: true))
+        XCTAssertTrue(d.begin("k"))
+        XCTAssertFalse(d.begin("k"), "a second emit in the same moment must not post twice")
+        await d.dispatch(samplePlan(), key: "k", now: Date())
+        XCTAssertTrue(d.begin("k"), "the mark clears once the post finishes")
+    }
+
+    func testFailedPostClearsTheInFlightMark() async {
+        let d = NotificationDispatcher(presenter: MockPresenter(succeeds: false))
+        XCTAssertTrue(d.begin("k"))
+        await d.dispatch(samplePlan(), key: "k", now: Date())
+        XCTAssertTrue(d.begin("k"), "a dropped post must not leave the key stuck")
+    }
+
+    /// The stamp is the once-per-episode latch: it does not age out, only `rearm` clears it.
+    func testConfirmedPostStaysLatchedUntilRearm() async {
+        let d = NotificationDispatcher(presenter: MockPresenter(succeeds: true))
+        XCTAssertFalse(d.isLatched("k"))
+        await d.dispatch(samplePlan(), key: "k", now: Date(timeIntervalSinceReferenceDate: 0))
+        XCTAssertTrue(d.isLatched("k"), "an old stamp is still latched, whatever the cooldown says")
+        d.rearm("k")
+        XCTAssertFalse(d.isLatched("k"))
+    }
+
+    func testPlanDefaultsKeepSoundAndNoThumbnail() {
+        let p = NotificationDecision.plan(for: .lowBattery(15))
+        XCTAssertTrue(p.playsSound)
+        XCTAssertNil(p.thumbnailSymbol)
+    }
 }

@@ -247,12 +247,62 @@ enum HistoryFormat {
     static func monthKey(_ ts: Int) -> String {
         let c = utc(ts); return String(format: "%04d-%02d", c.year!, c.month!)
     }
+
+    // The inverses of `dayKey`/`monthKey`, strict: nil for anything those two would not have written. A
+    // key that does not parse has NO date — never epoch 0, which every retention rule reads as ancient.
+
+    /// The UTC start of a `YYYY-MM-DD` key's day.
+    static func dayStart(ofDayKey key: String) -> Int? {
+        guard key.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}/) != nil else { return nil }
+        let p = key.split(separator: "-").compactMap { Int($0) }
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "UTC")!
+        guard let d = cal.date(from: DateComponents(year: p[0], month: p[1], day: p[2])) else { return nil }
+        let start = Int(d.timeIntervalSince1970)
+        return dayKey(start) == key ? start : nil     // the calendar rolls 02-30 over; the key must not
+    }
+    /// The last second of a `YYYY-MM` key's month.
+    static func monthEnd(ofMonthKey key: String) -> Int? {
+        guard key.wholeMatch(of: /[0-9]{4}-[0-9]{2}/) != nil else { return nil }
+        let p = key.split(separator: "-").compactMap { Int($0) }
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "UTC")!
+        guard let start = cal.date(from: DateComponents(year: p[0], month: p[1], day: 1)),
+              let next = cal.date(byAdding: .month, value: 1, to: start) else { return nil }
+        let end = Int(next.timeIntervalSince1970) - 1
+        return monthKey(end) == key ? end : nil
+    }
+}
+
+/// The retention ratchet, persisted as `.maintained`: the latest instant maintenance has reached, and the
+/// monotonic reading at that run. `mono` is nil when the clock could not be read — never 0.
+struct MaintenanceMarker: Codable, Equatable, Sendable {
+    let through: Int     // UTC epoch seconds
+    let mono: Int?       // `HistoryStore.continuousSeconds()`, meaningful only within one boot
+
+    init(through: Int, mono: Int?) {
+        self.through = through
+        self.mono = mono
+    }
+    private enum CodingKeys: String, CodingKey { case through, mono }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        through = try c.decode(Int.self, forKey: .through)
+        mono = try c.decodeIfPresent(Int.self, forKey: .mono)
+    }
+}
+
+/// Three-state: a marker that is there but will not read or decode is not "no marker".
+enum MaintenanceMarkerRead: Equatable {
+    case missing
+    case marker(MaintenanceMarker)
+    case unreadable
 }
 
 @MainActor
 final class HistoryStore: ObservableObject {
     private let root: URL
     private let now: () -> Int
+    /// Sleep-inclusive seconds that a wall-clock change does not move; bounds the retention ratchet.
+    private let monotonic: () -> Int?
     /// S2 soft RAM cap (rows). Injected so the re-buffer cap is unit-testable at small N; production
     /// default 10_000 (~7 days at the ≤1/60 s rate, only reached under permanent disk failure).
     private let bufferCap: Int
@@ -312,6 +362,8 @@ final class HistoryStore: ObservableObject {
     /// have been logged this session — that failure is deliberately not memoised, so the log needs its
     /// own once-only gate (the read paths run inside SwiftUI bodies).
     private var unreadableFilesLogged: Set<String> = []
+    /// Day keys whose rows `flush` has already logged as left out (that day is compacted).
+    private var compactedDaysLogged: Set<String> = []
 
     // recording discipline
     private var buffer: [ChargePoint] = []
@@ -338,6 +390,12 @@ final class HistoryStore: ObservableObject {
     /// month only once its LAST day is past the horizon — so the month's first day can be up to 31 days
     /// older still.
     static let maxRawAgeDays = keptRawHorizonDays + 31
+
+    static let maintenanceMarkerName = ".maintained"
+    /// How far the ratchet may move on the first run after a reboot, which the monotonic clock cannot span.
+    static let rebootAdvanceSeconds = 2 * 86_400
+    /// A marker value at or past this is damage, not a date or an uptime: the marker reads as unreadable.
+    static let markerValueLimit = 1 << 40
 
     /// A6: health rows use a HYSTERESIS DEADBAND, not a quantization grid. `BatteryMonitor
     /// .refreshDiagnostics` feeds this store a 5-SAMPLE ROLLING MEAN of `AppleRawMaxCapacity /
@@ -417,9 +475,11 @@ final class HistoryStore: ObservableObject {
     /// — never from the display read path, which runs inside SwiftUI bodies.
     @Published private(set) var unreadableAggregateMonths: Set<String> = []
 
-    init(root: URL, now: @escaping () -> Int = { Int(Date().timeIntervalSince1970) }, bufferCap: Int = 10_000) {
+    init(root: URL, now: @escaping () -> Int = { Int(Date().timeIntervalSince1970) },
+         monotonic: @escaping () -> Int? = HistoryStore.continuousSeconds, bufferCap: Int = 10_000) {
         self.root = root
         self.now = now
+        self.monotonic = monotonic
         self.bufferCap = bufferCap
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
         // Final review F8: three-state. A marker that is there but will not read or parse is NOT "never
@@ -512,6 +572,15 @@ final class HistoryStore: ObservableObject {
         var failed: [ChargePoint] = []
         var chargeLanded = true
         for (day, rows) in groups {
+            // The clock is behind: re-creating this day's raw file would make the next fold replace its
+            // real hours, and `series` would read the new file instead. The rows are dropped, not kept.
+            if dayIsCompacted(day) {
+                if compactedDaysLogged.insert(day).inserted {
+                    NSLog("battery_app: %d history row(s) dated %@, a day already compacted — the clock is "
+                          + "behind; not recorded", rows.count, day)
+                }
+                continue
+            }
             let writable = encodable(rows.sorted { $0.ts < $1.ts })
             if !append(writable.map(\.line), to: chargeURL(day)) {
                 // S2: a group that didn't persist stays buffered (not dropped). B5: only the rows that
@@ -590,10 +659,63 @@ final class HistoryStore: ObservableObject {
         return decodeLines(data, as: HealthPoint.self).rows.sorted { $0.ts < $1.ts }
     }
 
+    // MARK: - the retention ratchet (the wall clock alone cannot delete history)
+
+    /// `CLOCK_MONOTONIC_RAW` counts sleep on Darwin and is unaffected by clock changes. nil when unread.
+    nonisolated static func continuousSeconds() -> Int? {
+        let ns = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+        return ns == 0 ? nil : Int(ns / 1_000_000_000)
+    }
+
+    /// Where the ratchet stands on this run: never earlier than the marker, later by the monotonic time
+    /// elapsed in the same boot (by `rebootAdvanceSeconds` after one), and by nothing when either reading
+    /// is missing. It never passes `now` unless the marker already had.
+    static func advancedThrough(_ marker: MaintenanceMarker, now: Int, monoNow: Int?) -> Int {
+        var allowance = 0
+        if let then = marker.mono, let monoNow {
+            allowance = monoNow >= then ? monoNow - then : rebootAdvanceSeconds
+        }
+        return max(marker.through, min(now, marker.through + allowance))
+    }
+
+    private var maintenanceMarkerURL: URL { root.appendingPathComponent(Self.maintenanceMarkerName) }
+
+    func maintenanceMarkerRead() -> MaintenanceMarkerRead {
+        do {
+            let data = try Data(contentsOf: maintenanceMarkerURL)
+            let marker = try JSONDecoder().decode(MaintenanceMarker.self, from: data)
+            let sane = 0..<Self.markerValueLimit
+            guard sane.contains(marker.through), marker.mono.map(sane.contains) ?? true else { return .unreadable }
+            return .marker(marker)
+        } catch CocoaError.fileReadNoSuchFile {
+            return .missing
+        } catch {
+            return .unreadable
+        }
+    }
+
     // MARK: - daily maintenance (aggregate THEN delete — the data-loss guard, sec 3)
 
     func runMaintenance() {
-        let todayStart = HistoryFormat.utcDayStart(now())
+        let clockNow = now()
+        let clockToday = HistoryFormat.utcDayStart(clockNow)
+        var mono = monotonic()
+        // nil: the marker is unreadable, so this run folds but deletes nothing and writes no marker.
+        let through: Int?
+        switch maintenanceMarkerRead() {
+        case .missing:
+            through = clockNow                  // no marker: the clock is trusted
+        case .marker(let marker):
+            through = Self.advancedThrough(marker, now: clockNow, monoNow: mono)
+            mono = mono ?? marker.mono          // unread now: keep the baseline, so the time still counts later
+        case .unreadable:
+            through = nil
+            setAsideMaintenanceMarker()
+        }
+        let mayDelete = through != nil
+        // What every age is measured from: the ratchet's day, but never later than the clock's own — a
+        // ratchet reached while the clock was ahead stays ahead after the clock is corrected.
+        let todayStart = through.map { min(HistoryFormat.utcDayStart($0), clockToday) } ?? clockToday
         var allAggregatesWritten = true
         var writeFailed = false
         var unreadable: [String: Int] = [:]                           // month key → raw days kept for it
@@ -603,19 +725,19 @@ final class HistoryStore: ObservableObject {
         guard let rawFiles = rawDayFiles() else {
             NSLog("battery_app: history folder %@ cannot be listed — maintenance skipped (nothing folded or "
                   + "pruned).", root.path)
-            refreshUnreadableHistory()                                // raises historyFolderUnreadable
-            pruneHealth(todayStart: todayStart)
+            refreshUnreadableHistory(todayStart: todayStart)          // raises historyFolderUnreadable
+            finishMaintenance(todayStart: todayStart, through: through, mono: mono)
             return
         }
         for url in rawFiles {
-            guard let day = dayKey(fromCharge: url.lastPathComponent) else { continue }
-            let dayStart = HistoryFormat.utcDayStart(epoch(ofDay: day))
+            guard let day = dayKey(fromCharge: url.lastPathComponent),
+                  let dayStart = epoch(ofDay: day) else { continue }
             let ageDays = (todayStart - dayStart) / 86400
             guard ageDays > Self.rawRetentionDays else { continue }   // keep 7 days
             // A day KEPT for bytes it could not fold is still bounded: once it is older than the
             // aggregate horizon its folded hours are pruned anyway, so keeping its raw any longer would
             // make one torn line the only unbounded thing in this store.
-            let pastAggregateHorizon = ageDays > Self.keptRawHorizonDays
+            let pastAggregateHorizon = mayDelete && ageDays > Self.keptRawHorizonDays
             switch fold(day: day) {                                   // 1) durable aggregate (atomic)
             case .folded, .nothingToFold:
                 break
@@ -655,14 +777,14 @@ final class HistoryStore: ObservableObject {
             }
             // 2) ONLY THEN delete raw. The gate is now two-sided: the day's hours are in the month AND the
             // raw file fully decoded — a file holding bytes the fold never saw is never deleted here.
-            if rawFullyDecoded(day) && dayIsAggregated(day) { removeRawDay(url) }
+            if mayDelete && rawFullyDecoded(day) && dayIsAggregated(day) { removeRawDay(url) }
         }
         for (month, days) in unreadable.sorted(by: { $0.key < $1.key }) {
             NSLog("battery_app: history month %@ is unreadable — NOT folded into and NOT overwritten; "
                   + "kept %d raw day file(s) for it un-pruned. Repair or move aside %@ to resume compaction.",
                   month, days, aggURL(month).path)
         }
-        pruneAggregates(olderThanMonths: Self.aggRetentionMonths, todayStart: todayStart)
+        if mayDelete { pruneAggregates(olderThanMonths: Self.aggRetentionMonths, todayStart: todayStart) }
         // S3: level signal — true if any aggregate couldn't be written this run (chronic disk failure → the
         // raw can't be pruned and would grow unbounded). Clears to false when a run completes clean (recovered).
         // A fold refused over an unreadable month counts: a raw day is being kept, uncompacted, either way.
@@ -671,7 +793,7 @@ final class HistoryStore: ObservableObject {
         // The read-side signals, from what is on disk AFTER the prune — never seeded from this run's
         // refused folds: the prune above may have deleted that month file in this same run, and a
         // deleted month must not be named.
-        refreshUnreadableHistory()
+        refreshUnreadableHistory(todayStart: todayStart)
         // A6: health.jsonl is bounded too now (it was "NEVER pruned" — unbounded by design).
         // FENCE ARGUMENT (4.G declined compaction to keep this job frozen): the frozen invariant here is
         // the aggregate-THEN-delete data-loss guard — an aggregate must land before its raw day is
@@ -680,7 +802,37 @@ final class HistoryStore: ObservableObject {
         // writes only health.jsonl, touches no state the raw/aggregate steps use, and cannot change
         // their outcome. It also deliberately does NOT feed the stall signal, whose documented meaning
         // stays "an aggregate could not be written".
+        finishMaintenance(todayStart: todayStart, through: through, mono: mono)
+    }
+
+    /// The last step of a run: the health prune, then the marker. With no `through` (unreadable marker)
+    /// the health rows are only flushed, and nothing else is written.
+    private func finishMaintenance(todayStart: Int, through: Int?, mono: Int?) {
+        guard let through else {
+            if !flushHealth(), !rawWriteFailed { rawWriteFailed = true }
+            return
+        }
         pruneHealth(todayStart: todayStart)
+        do {
+            try JSONEncoder().encode(MaintenanceMarker(through: through, mono: mono))
+                .write(to: maintenanceMarkerURL, options: .atomic)
+        } catch {
+            NSLog("battery_app: history maintenance marker %@ could not be written (%@) — the next run "
+                  + "uses the previous one.", maintenanceMarkerURL.path, String(describing: error))
+        }
+    }
+
+    /// Move an unreadable marker out of the way, bytes intact. The next run then finds none.
+    private func setAsideMaintenanceMarker() {
+        let aside = root.appendingPathComponent("\(Self.maintenanceMarkerName).unreadable.\(now())")
+        do {
+            try fm.moveItem(at: maintenanceMarkerURL, to: aside)
+            NSLog("battery_app: history maintenance marker was unreadable — moved to %@; nothing is "
+                  + "deleted this run.", aside.path)
+        } catch {
+            NSLog("battery_app: history maintenance marker %@ is unreadable and could not be moved aside "
+                  + "(%@) — nothing is deleted this run.", maintenanceMarkerURL.path, String(describing: error))
+        }
     }
 
     /// Review fix 3: re-derive `unreadableAggregateMonths` and `unreadableRawDays` from the files on disk
@@ -694,7 +846,16 @@ final class HistoryStore: ObservableObject {
     /// raw day only once it is past raw retention (maintenance does not visit younger days) and not yet
     /// past `keptRawHorizonDays` (where an unreadable day is released).
     func refreshUnreadableHistory() {
-        let todayStart = HistoryFormat.utcDayStart(now())
+        // The day maintenance would measure from, read-only; an unreadable marker leaves the clock's.
+        var todayStart = HistoryFormat.utcDayStart(now())
+        if case .marker(let marker) = maintenanceMarkerRead() {
+            let through = Self.advancedThrough(marker, now: now(), monoNow: monotonic())
+            todayStart = min(todayStart, HistoryFormat.utcDayStart(through))
+        }
+        refreshUnreadableHistory(todayStart: todayStart)
+    }
+
+    private func refreshUnreadableHistory(todayStart: Int) {
         // Review fix 6: an unlistable folder is unknown, not empty — named as such, and the sets keep
         // their last known values.
         guard let aggs = aggFiles(), let raws = rawDayFiles() else {
@@ -710,8 +871,9 @@ final class HistoryStore: ObservableObject {
         }
         var days: Set<String> = []
         for url in raws {
-            guard let day = dayKey(fromCharge: url.lastPathComponent) else { continue }
-            let ageDays = (todayStart - HistoryFormat.utcDayStart(epoch(ofDay: day))) / 86400
+            guard let day = dayKey(fromCharge: url.lastPathComponent),
+                  let dayStart = epoch(ofDay: day) else { continue }
+            let ageDays = (todayStart - dayStart) / 86400
             guard ageDays > Self.rawRetentionDays, ageDays <= Self.keptRawHorizonDays else { continue }
             if readRawDay(day) == .unreadable { days.insert(day) }
         }
@@ -814,8 +976,10 @@ final class HistoryStore: ObservableObject {
     /// write failed, when the month is unreadable and the fold was refused, and when the raw day itself
     /// could not be read (see `fold(day:)`). A partly undecodable day returns `true` — its readable hours
     /// landed — but that is not permission to prune it; only `runMaintenance`'s gate decides that.
+    /// A key that is not a day returns `false`: there are no hours of it in any month.
     @discardableResult
     func aggregate(day: String) -> Bool {
+        guard epoch(ofDay: day) != nil else { return false }
         switch fold(day: day) {
         case .folded, .nothingToFold, .foldedPartly: return true
         case .writeFailed, .monthUnreadable, .rawUnreadable: return false
@@ -868,7 +1032,8 @@ final class HistoryStore: ObservableObject {
         guard !rows.isEmpty else {
             return undecodable > 0 ? .foldedPartly(undecodableLines: undecodable) : .nothingToFold
         }
-        let monthKey = HistoryFormat.monthKey(epoch(ofDay: day))
+        guard let dayStart = epoch(ofDay: day) else { return .nothingToFold }   // no date, no month
+        let monthKey = HistoryFormat.monthKey(dayStart)
         var month: [String: HourlyAggregate]
         switch readAggregateMonth(monthKey) {
         case .missing:             month = [:]
@@ -896,9 +1061,15 @@ final class HistoryStore: ObservableObject {
     }
 
     private func dayIsAggregated(_ day: String) -> Bool {
-        let agg = readAggregate(HistoryFormat.monthKey(epoch(ofDay: day)))
-        let dayStart = HistoryFormat.utcDayStart(epoch(ofDay: day))
+        guard let dayStart = epoch(ofDay: day) else { return false }
+        let agg = readAggregate(HistoryFormat.monthKey(dayStart))
         return agg.keys.contains { Int($0).map { HistoryFormat.utcDayStart($0) == dayStart } ?? false }
+    }
+
+    /// Folded into its month and the raw file since removed. An unreadable month reads as not aggregated,
+    /// so rows for it are still written.
+    private func dayIsCompacted(_ day: String) -> Bool {
+        !fm.fileExists(atPath: chargeURL(day).path) && dayIsAggregated(day)
     }
 
     private func pruneAggregates(olderThanMonths months: Int, todayStart: Int) {
@@ -910,10 +1081,11 @@ final class HistoryStore: ObservableObject {
     }
 
     /// A month is prunable once its LAST day is older than the cutoff (generous month≈31d; keeps ≥12
-    /// months). A malformed key reads as epoch 0 — past it.
+    /// months). A key with no date is never past it: nothing is removed on a date that was not read.
     private func monthIsPastAggregateHorizon(_ mk: String, todayStart: Int,
                                              months: Int = HistoryStore.aggRetentionMonths) -> Bool {
-        epoch(ofMonthEnd: mk) < todayStart - months * 31 * 86400
+        guard let monthEnd = epoch(ofMonthEnd: mk) else { return false }
+        return monthEnd < todayStart - months * 31 * 86400
     }
 
     // MARK: - files
@@ -940,9 +1112,7 @@ final class HistoryStore: ObservableObject {
     /// directory cannot be listed, in which case no raw day can be read either).
     func oldestRawDayStart() -> Int? {
         (rawDayFiles() ?? []).compactMap { dayKey(fromCharge: $0.lastPathComponent) }
-            .map { epoch(ofDay: $0) }
-            .filter { $0 != 0 }                         // `epoch(ofDay:)` is 0 for a malformed name
-            .map { HistoryFormat.utcDayStart($0) }.min()
+            .compactMap { epoch(ofDay: $0) }.min()
     }
     /// #30 §5: every aggregate hour on disk, merged (the "all aggregates" windows: limit-hold hours,
     /// weekly medians). Callers stitch the raw days on top via `HistoryMetrics.stitched`.
@@ -960,11 +1130,15 @@ final class HistoryStore: ObservableObject {
         (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil))?
             .filter { $0.lastPathComponent.hasPrefix("agg-") && $0.pathExtension == "json" }
     }
+    // A file is the store's own only under the exact name the store writes. A Finder copy or a rename
+    // ("… copy", "… 2", ".bad") gets nil here and so is never folded, pruned, shown or named.
     private func dayKey(fromCharge name: String) -> String? {
-        name.hasPrefix("charge-") ? String(name.dropFirst(7).dropLast(6)) : nil   // charge-…  .jsonl
+        let key = String(name.dropFirst(7).dropLast(6))                           // charge-…  .jsonl
+        return name == "charge-\(key).jsonl" && epoch(ofDay: key) != nil ? key : nil
     }
     private func monthKey(fromAgg name: String) -> String? {
-        name.hasPrefix("agg-") ? String(name.dropFirst(4).dropLast(5)) : nil      // agg-…  .json
+        let key = String(name.dropFirst(4).dropLast(5))                           // agg-…  .json
+        return name == "agg-\(key).json" && epoch(ofMonthEnd: key) != nil ? key : nil
     }
 
     // MARK: - B9 memo helpers
@@ -1144,19 +1318,7 @@ final class HistoryStore: ObservableObject {
         do { try d.write(to: aggURL(monthKey), options: .atomic); return true } catch { return false }
     }
 
-    // epoch helpers for a day/month key
-    private func epoch(ofDay day: String) -> Int {
-        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "UTC")!
-        let p = day.split(separator: "-").compactMap { Int($0) }
-        guard p.count == 3, let d = cal.date(from: DateComponents(year: p[0], month: p[1], day: p[2])) else { return 0 }
-        return Int(d.timeIntervalSince1970)
-    }
-    private func epoch(ofMonthEnd month: String) -> Int {
-        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "UTC")!
-        let p = month.split(separator: "-").compactMap { Int($0) }
-        guard p.count == 2,
-              let start = cal.date(from: DateComponents(year: p[0], month: p[1], day: 1)),
-              let next = cal.date(byAdding: .month, value: 1, to: start) else { return 0 }
-        return Int(next.timeIntervalSince1970) - 1
-    }
+    // epoch helpers for a day/month key — nil when the key is not one
+    private func epoch(ofDay day: String) -> Int? { HistoryFormat.dayStart(ofDayKey: day) }
+    private func epoch(ofMonthEnd month: String) -> Int? { HistoryFormat.monthEnd(ofMonthKey: month) }
 }

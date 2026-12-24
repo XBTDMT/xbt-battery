@@ -33,11 +33,12 @@ enum QuickActionsMenu {
         var isChecked: Bool
         var submenu: [Item]?      // non-nil ONLY for the Limit submenu parent
         var isSeparator: Bool
+        var toolTip: String? = nil
 
         static func leaf(_ title: String, _ action: Action,
-                         enabled: Bool = true, checked: Bool = false) -> Item {
+                         enabled: Bool = true, checked: Bool = false, toolTip: String? = nil) -> Item {
             Item(title: title, action: action, isEnabled: enabled, isChecked: checked,
-                 submenu: nil, isSeparator: false)
+                 submenu: nil, isSeparator: false, toolTip: toolTip)
         }
         static func parent(_ title: String, enabled: Bool, submenu: [Item]) -> Item {
             Item(title: title, action: nil, isEnabled: enabled, isChecked: false,
@@ -80,14 +81,18 @@ enum QuickActionsMenu {
 
             // Pause / Resume — a single item; the label reflects the current state.
             items.append(.leaf(s.paused ? "Resume Charging" : "Pause Charging",
-                               .toggleCharging, enabled: s.setupReady && !s.commandInFlight))
+                               .toggleCharging,
+                               enabled: s.setupReady && !s.commandInFlight && !s.topUpActive,
+                               toolTip: s.topUpActive
+                                   ? ChargeStatusStrings.pauseBlockedByTopUpHint(canCancel: s.topUpCanCancel) : nil))
 
             // Top Up — disabled while Paused, already topping up, OR a command is in flight (mirrors
             // the popover's `.disabled(engine.isPaused || engine.commandInFlight)`), and only when
             // setup-ready. (4.3-fix: commandInFlight added so the menu greys Top Up exactly when the
             // popover does.)
             items.append(.leaf("Top Up to 100%", .topUp,
-                               enabled: s.setupReady && !s.paused && !s.topUpActive && !s.commandInFlight))
+                               enabled: s.setupReady && !s.paused && !s.topUpActive && !s.commandInFlight,
+                               toolTip: s.paused && !s.topUpActive ? ChargeStatusStrings.topUpRefusedWhilePaused : nil))
         }
 
         // #EI-1 keep-awake — ALWAYS available (an in-process IOPMAssertion, independent of charge-control
@@ -152,6 +157,7 @@ enum QuickActionsMenu {
         if item.isSeparator { return .separator() }
         let mi = NSMenuItem(title: item.title, action: nil, keyEquivalent: "")
         mi.isEnabled = item.isEnabled
+        mi.toolTip = item.toolTip
         mi.state = item.isChecked ? .on : .off
         if let children = item.submenu {
             let sub = NSMenu()
@@ -190,6 +196,8 @@ struct QuickActionsState: Equatable {
     var limit: Int?
     var paused: Bool
     var topUpActive: Bool
+    /// Whether that Top Up offers Cancel (only while climbing).
+    var topUpCanCancel: Bool
     /// a command (Set / Pause / Resume / Top Up) is mid-flight. The popover greys ALL THREE controls
     /// while this is true — the Limit+Pause HStack (`.disabled(engine.commandInFlight)`) and Top Up
     /// (`.disabled(engine.isPaused || engine.commandInFlight)`). The menu mirrors it so the two

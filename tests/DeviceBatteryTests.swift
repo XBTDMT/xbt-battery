@@ -45,7 +45,7 @@ final class DeviceBatteryTests: XCTestCase {
         let d = merged[0]
         XCTAssertEqual(d.id, "A1A1A1A1-0000-4000-8000-000000000001", "identity is the Accessory Identifier, not the name")
         XCTAssertEqual(d.deviceClass, .airpodsMax)
-        XCTAssertEqual(d.components, [DeviceBatteryComponent(label: nil, percent: 43, charging: false)],
+        XCTAssertEqual(d.components, [DeviceBatteryComponent(label: nil, percent: 43, charging: false, lowWarnLevel: 20)],
                        "Part Identifier == Single → one UNLABELED component")
         XCTAssertEqual(d.asOf, 1_000)
     }

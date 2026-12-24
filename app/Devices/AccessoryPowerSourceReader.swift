@@ -30,6 +30,8 @@ struct AccessoryPowerSource: Equatable, Sendable {
     let percent: Int
     let isCharging: Bool?
     let transport: String?
+    /// "Low Warn Level" — the accessory's own low-battery line, in percent. nil = not exposed (or implausible).
+    var lowWarnLevel: Int? = nil
 }
 
 /// The read is a RESULT, not an array: an empty array and a failed read must never be the same value
@@ -113,16 +115,22 @@ extension DeviceParsers {
                   flag(kIOPSIsPresentKey) != false,
                   let name = str(kIOPSNameKey),
                   let current = num(kIOPSCurrentCapacityKey) else { return nil }
-            // Accessories report Max Capacity = 100, but normalise rather than assume it.
-            let ceiling = num(kIOPSMaxCapacityKey) ?? 100
-            let raw = ceiling > 0 ? Int((100.0 * Double(current) / Double(ceiling)).rounded()) : current
+            // Accessories report Max Capacity = 100, but normalise rather than assume it. An ABSENT key
+            // means 100; a present 0, negative or non-number gives no percent, so the row is dropped.
+            var ceiling = 100
+            if d[kIOPSMaxCapacityKey] != nil {
+                guard let c = num(kIOPSMaxCapacityKey), c > 0 else { return nil }
+                ceiling = c
+            }
+            let raw = Int((100.0 * Double(current) / Double(ceiling)).rounded())
             return AccessoryPowerSource(name: name,
                                         accessoryID: str("Accessory Identifier"),
                                         partID: str("Part Identifier"),
                                         category: str("Accessory Category"),
                                         percent: min(100, max(0, raw)),
                                         isCharging: flag(kIOPSIsChargingKey),
-                                        transport: str(kIOPSTransportTypeKey))
+                                        transport: str(kIOPSTransportTypeKey),
+                                        lowWarnLevel: num("Low Warn Level").flatMap { (5...50).contains($0) ? $0 : nil })
         }
     }
 }

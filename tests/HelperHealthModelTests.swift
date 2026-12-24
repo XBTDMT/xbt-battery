@@ -16,30 +16,38 @@ final class HelperHealthModelTests: XCTestCase {
 
     // refresh() adopts the live status — a granted approval (requiresApproval → enabled) clears the nag.
     func testRefreshAdoptsLiveApproval() {
-        let model = HelperHealthModel(service: StubDaemon(.enabled), launchVerdict: .requiresApproval)
+        let model = HelperHealthModel(service: StubDaemon(.enabled), launchVerdict: .requiresApproval, registrationGate: { .permitted })
         model.refresh()
         XCTAssertEqual(model.registration, .enabled)
     }
 
     // .signatureMismatch is STICKY — a raw status read (which looks fine) must not clear a signing verdict.
     func testSignatureMismatchIsPreserved() {
-        let model = HelperHealthModel(service: StubDaemon(.enabled), launchVerdict: .signatureMismatch)
+        let model = HelperHealthModel(service: StubDaemon(.enabled), launchVerdict: .signatureMismatch, registrationGate: { .permitted })
         model.refresh()
         XCTAssertEqual(model.registration, .signatureMismatch)
     }
 
     // .needsManualReset is likewise sticky (needs sfltool + reboot, not a re-read).
     func testNeedsManualResetIsPreserved() {
-        let model = HelperHealthModel(service: StubDaemon(.enabled), launchVerdict: .needsManualReset)
+        let model = HelperHealthModel(service: StubDaemon(.enabled), launchVerdict: .needsManualReset, registrationGate: { .permitted })
         model.refresh()
         XCTAssertEqual(model.registration, .needsManualReset)
+    }
+
+    // .untrustedLocation is sticky too: this copy stays where it is, whatever the registration reads.
+    func testUntrustedLocationIsStickyAcrossRefresh() {
+        let model = HelperHealthModel(service: StubDaemon(.enabled), launchVerdict: .untrustedLocation,
+                                      registrationGate: { .permitted })
+        model.refresh()
+        XCTAssertEqual(model.registration, .untrustedLocation)
     }
 
     // DEGRADE direction (the safety-relevant one): a previously-enabled helper that is later
     // de-registered / un-approved must surface — refresh() adopts the worsened live status (.enabled is
     // NOT sticky). Guards against a regression that adds .enabled to the sticky early-return set.
     func testEnabledDegradesWhenLiveStatusWorsens() {
-        let model = HelperHealthModel(service: StubDaemon(.notRegistered), launchVerdict: .enabled)
+        let model = HelperHealthModel(service: StubDaemon(.notRegistered), launchVerdict: .enabled, registrationGate: { .permitted })
         model.refresh()
         XCTAssertEqual(model.registration, .notRegistered,
                        "a healthy launch verdict must adopt a worsened live status so the nag surfaces")
@@ -204,7 +212,7 @@ final class HelperStalenessTests: XCTestCase {
 
     func testRefreshAdoptsTheProbedImage() {
         let probe = StubProbe(image: image(start: older, built: built))
-        let model = HelperHealthModel(service: StubDaemon(.enabled), launchVerdict: .enabled, probe: probe)
+        let model = HelperHealthModel(service: StubDaemon(.enabled), launchVerdict: .enabled, probe: probe, registrationGate: { .permitted })
         model.refresh()
         XCTAssertEqual(model.daemonImage, image(start: older, built: built))
         XCTAssertEqual(model.verdict(unreachable: true, hasResponded: false), .unreachableStale)
@@ -214,7 +222,7 @@ final class HelperStalenessTests: XCTestCase {
     // probe, or a signature-mismatch build would go permanently blind to the daemon it is talking to.
     func testStickyRegistrationVerdictStillRefreshesTheImage() {
         let probe = StubProbe(image: image(start: older, built: built))
-        let model = HelperHealthModel(service: StubDaemon(.enabled), launchVerdict: .signatureMismatch, probe: probe)
+        let model = HelperHealthModel(service: StubDaemon(.enabled), launchVerdict: .signatureMismatch, probe: probe, registrationGate: { .permitted })
         model.refresh()
         XCTAssertEqual(model.registration, .signatureMismatch, "the sticky verdict still stands")
         XCTAssertEqual(model.daemonImage.daemonStartedAt, older, "…and the image was still read")

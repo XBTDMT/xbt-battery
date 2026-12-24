@@ -23,19 +23,38 @@ import Foundation
 // compiles into the test target. The LIVE seam conformances (which drive the real @MainActor engines)
 // and the SwiftUI surface live in the app-only wiring (BatteryApp.swift).
 
-// MARK: - seams (the three restores + the app-residue removal)
+// MARK: - seams (the automation quiesce, the three restores + the app-residue removal)
 //
 // @MainActor because each wraps a @MainActor engine (ChargeLimitEngine / EnergyModeController /
 // SleepWakeScheduleController). The daemon + login-item unregisters reuse the EXISTING nonisolated
 // seams DaemonService and LoginItemServicing (the coordinator calls their synchronous throwing
 // unregister() directly, matching the spec's "DaemonService (exists) / login item (exists)").
 
+/// Stop everything that changes the charge limit or the Energy Mode on its own (the schedule, Top Up,
+/// auto Energy Mode), so none of it can undo a restore. `quiesce` returns once no Energy Mode set of
+/// the automation's is in flight; `resume` starts it all again after an abort.
+@MainActor protocol AutomationQuiescing: AnyObject {
+    func quiesce() async
+    func resume()
+}
+
 /// Restore the charge limit to 100% via ChargeLimitEngine.userSetLimit(100, source: .user). `.user`
 /// custody is deliberate — it satisfies `isExplicitUserOrIntent`, so the scheduler will not fight the
 /// restore. `waitUntilIdle` backs the one `.busy` retry (wait for `commandInFlight` to clear).
+/// `currentLimit` is a fresh read, nil when unknown.
+///
+/// `restoreIsUnneeded` (QA round 1, U3) is true only when two things are KNOWN: the app has never
+/// written a limit (no last-set custody, and the custody record read cleanly), and charge-control setup
+/// is known not to be in place (the Set shortcuts are missing). Monitoring-only installs then skip
+/// step 1 instead of aborting on a "Repair the shortcut" for a limit the app never changed. Anything
+/// unread or undetermined answers false, so the restore runs as before.
 @MainActor protocol LimitRestoring: AnyObject {
     func restoreFullLimit() async -> CommandOutcome
     func waitUntilIdle() async
+    func currentLimit() async -> Int?
+    func restoreIsUnneeded() -> Bool
+    /// The custody half of `restoreIsUnneeded` alone: still no app-written limit, and no unreadable one.
+    func custodyStillAbsent() -> Bool
 }
 
 /// Restore Energy Mode to Automatic (on all power sources) via EnergyModeController.setMode. Returns
@@ -48,6 +67,13 @@ import Foundation
 /// helper's fixed argv builder). Idempotent when no schedule exists. Returns true iff it succeeded.
 @MainActor protocol ScheduleClearing: AnyObject {
     func clearRepeatingSchedule() async -> Bool
+}
+
+/// QA round 1, U2: one bounded round trip to the energy helper. True only when the helper answered.
+/// Steps 2 and 3 need it alive; asking before step 1 stops an uninstall that would set 100 and then
+/// abort at step 2 with nothing else done.
+@MainActor protocol HelperPreflighting: AnyObject {
+    func helperAnswers() async -> Bool
 }
 
 /// Remove the app's OWN residue: its UserDefaults domain and the user-Library Application Support dir
@@ -110,6 +136,7 @@ final class UninstallCoordinator: ObservableObject {
     @Published private(set) var steps: [Step]
     @Published private(set) var terminal: Terminal = .notStarted
 
+    private let automation: any AutomationQuiescing
     private let limit: any LimitRestoring
     private let energy: any EnergyRestoring
     private let schedule: any ScheduleClearing
@@ -117,14 +144,19 @@ final class UninstallCoordinator: ObservableObject {
     private let legacyDaemon: any DaemonService
     private let loginItem: any LoginItemServicing
     private let residue: any AppResidueRemoving
+    private let helper: any HelperPreflighting
 
-    init(limit: any LimitRestoring,
+    init(automation: any AutomationQuiescing,
+         limit: any LimitRestoring,
          energy: any EnergyRestoring,
          schedule: any ScheduleClearing,
          primaryDaemon: any DaemonService,
          legacyDaemon: any DaemonService,
          loginItem: any LoginItemServicing,
-         residue: any AppResidueRemoving) {
+         residue: any AppResidueRemoving,
+         helper: any HelperPreflighting) {
+        self.helper = helper
+        self.automation = automation
         self.limit = limit
         self.energy = energy
         self.schedule = schedule
@@ -139,26 +171,66 @@ final class UninstallCoordinator: ObservableObject {
 
     private func set(_ step: Int, _ status: StepStatus) { steps[step - 1].status = status }
 
+    /// Set 100, with one retry after a `.busy`. True when the Set landed.
+    private func restoreLimit() async -> Bool {
+        var outcome = await limit.restoreFullLimit()
+        if outcome == .busy {
+            await limit.waitUntilIdle()
+            outcome = await limit.restoreFullLimit()
+        }
+        return outcome.didWrite
+    }
+
+    private func abortOnLimit() {
+        let reason = "Couldn’t restore the charge limit to 100%. Repair the “Battery Limit 100” shortcut (or set 100% manually in Shortcuts), then try again."
+        set(1, .failed(reason))
+        automation.resume()
+        terminal = .aborted(step: 1, reason: reason)
+    }
+
+    // QA round 1, U2 — DRAFT copy for the owner (not yet ruled).
+    static let helperNotEnabledReason = "Battery’s energy helper isn’t turned on, so Energy Mode and the sleep/wake schedule can’t be restored. Nothing was changed. Allow Battery in System Settings → General → Login Items & Extensions, then try again."
+    static let helperNotAnsweringReason = "Battery’s energy helper isn’t answering, so Energy Mode and the sleep/wake schedule can’t be restored. Nothing was changed. Quit and reopen Battery, then try again."
+
+    /// The helper must be enabled AND answer before anything is set. Returns the abort reason, or nil.
+    /// The abort is filed on step 2, the first step that needs the helper; step 1 stays pending because
+    /// nothing was set.
+    private func helperPreflightProblem() async -> String? {
+        guard primaryDaemon.statusValue == .enabled else { return Self.helperNotEnabledReason }
+        guard await helper.helperAnswers() else { return Self.helperNotAnsweringReason }
+        return nil
+    }
+
     /// Execute the strict-order teardown. Idempotent: a second call after it has started/finished is a
     /// no-op (we never re-run a teardown).
     func run() async {
         guard terminal == .notStarted else { return }
         terminal = .running
 
+        // Before any restore, so nothing puts a lower limit or a mode back after it. Not a visible step.
+        // Every abort below resumes it (the app stays installed); a completed run leaves it stopped.
+        await automation.quiesce()
+
+        // PREFLIGHT (QA round 1, U2) — before any Set. Steps 2 and 3 need the helper; without it the
+        // run used to set 100 and then stop at step 2. Not a visible step.
+        if let reason = await helperPreflightProblem() {
+            set(2, .failed(reason))
+            automation.resume()
+            terminal = .aborted(step: 2, reason: reason)
+            return
+        }
+
         // 1. RESTORE CHARGE LIMIT → 100% as .user. Success family = didWrite (verified OR as-set);
         //    .busy → wait for the in-flight command to clear, retry ONCE; anything else → ABORT (RISK-1:
-        //    never tear down around an unrestored limit).
+        //    never tear down around an unrestored limit). Skipped (shown done — the step model has no
+        //    "skipped") only when the app never set a limit and setup is known not to be in place (U3).
         set(1, .running)
-        var outcome = await limit.restoreFullLimit()
-        if outcome == .busy {
-            await limit.waitUntilIdle()
-            outcome = await limit.restoreFullLimit()
-        }
-        guard outcome.didWrite else {
-            let reason = "Couldn’t restore the charge limit to 100%. Repair the “Battery Limit 100” shortcut (or set 100% manually in Shortcuts), then try again."
-            set(1, .failed(reason))
-            terminal = .aborted(step: 1, reason: reason)
-            return
+        let restoreSkipped = limit.restoreIsUnneeded()
+        if !restoreSkipped {
+            guard await restoreLimit() else {
+                abortOnLimit()
+                return
+            }
         }
         set(1, .done)
 
@@ -167,6 +239,7 @@ final class UninstallCoordinator: ObservableObject {
         guard await energy.restoreAutomatic() else {
             let reason = "Couldn’t restore Energy Mode to Automatic. The energy helper must be running — keep the app installed and try again."
             set(2, .failed(reason))
+            automation.resume()
             terminal = .aborted(step: 2, reason: reason)
             return
         }
@@ -177,10 +250,20 @@ final class UninstallCoordinator: ObservableObject {
         guard await schedule.clearRepeatingSchedule() else {
             let reason = "Couldn’t clear the sleep/wake schedule. The energy helper must be running — keep the app installed and try again."
             set(3, .failed(reason))
+            automation.resume()
             terminal = .aborted(step: 3, reason: reason)
             return
         }
         set(3, .done)
+
+        // A manual Set, Pause, App Intent or outside shortcut may have lowered the limit during steps
+        // 1–3. Read it again and restore once more before anything is torn down. Not a visible step.
+        // Step 1's answer is kept (the setup state is not judged twice in one run); only custody is
+        // checked again, so a Set that landed during steps 1–3 brings the re-read back.
+        if !(restoreSkipped && limit.custodyStillAbsent()), await limit.currentLimit() != 100, await !restoreLimit() {
+            abortOnLimit()
+            return
+        }
 
         // 4. DAEMON UNREGISTER — primary, then a BEST-EFFORT legacy unregister whose errors are ignored
         //    (a stale/absent legacy registration is expected). A primary failure is recorded but does

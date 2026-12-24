@@ -21,6 +21,8 @@ struct DSBanner: View {
                 .font(DSType.body)
                 .foregroundStyle(DSColor.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
+                .help(message)                 // QA round 1, H1: the full sentence on hover
+                .accessibilityLabel(message)
             if let actionTitle, let action {
                 Spacer(minLength: DSMetric.space2)
                 Button(actionTitle, action: action)

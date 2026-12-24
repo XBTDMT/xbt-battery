@@ -56,7 +56,7 @@ final class HelperRestartTests: XCTestCase {
     private func model(_ daemon: RecyclingDaemon, registration: HelperUIState = .enabled,
                        image: HelperDaemonImage, pauses: PauseCounter = PauseCounter()) -> HelperHealthModel {
         HelperHealthModel(service: daemon, launchVerdict: registration, probe: StubProbe(image: image),
-                          pause: { await pauses.pause($0) })
+                          pause: { await pauses.pause($0) }, registrationGate: { .permitted })
     }
 
     // MARK: the policy — when launch may try on its own
@@ -131,7 +131,8 @@ final class HelperRestartTests: XCTestCase {
             func unregister() throws { statusValue = .notRegistered }
         }
         let daemon = Unapproving()
-        let m = HelperHealthModel(service: daemon, launchVerdict: .enabled, probe: StubProbe(image: staleImage), pause: { _ in })
+        let m = HelperHealthModel(service: daemon, launchVerdict: .enabled, probe: StubProbe(image: staleImage), pause: { _ in },
+                                  registrationGate: { .permitted })
         let outcome = await m.restartDaemon()
         XCTAssertEqual(outcome, .requiresApproval)
         XCTAssertEqual(daemon.registerCalls, 1, "an approval prompt is the owner's move; hammering register() would not help")
@@ -160,9 +161,23 @@ final class HelperRestartTests: XCTestCase {
             func unregister() throws { statusValue = .notRegistered }
         }
         let daemon = ThrowsOnce()
-        let m = HelperHealthModel(service: daemon, launchVerdict: .enabled, probe: StubProbe(image: staleImage), pause: { _ in })
+        let m = HelperHealthModel(service: daemon, launchVerdict: .enabled, probe: StubProbe(image: staleImage), pause: { _ in },
+                                  registrationGate: { .permitted })
         let outcome = await m.restartDaemon()
         XCTAssertEqual(outcome, .restarted(attempts: 2))
+    }
+
+    // R7: a restart is a re-register, so a copy that may not register may not recycle either — and the
+    // refusal must come BEFORE the unregister, or the working daemon is torn down for nothing.
+    func testRestartFromAnUntrustedCopyUnregistersNothing() async {
+        let daemon = RecyclingDaemon(.enabled)
+        let m = HelperHealthModel(service: daemon, launchVerdict: .enabled, probe: StubProbe(image: staleImage),
+                                  pause: { _ in }, registrationGate: { .refused("not root") })
+        let outcome = await m.restartDaemon()
+        XCTAssertEqual(outcome, .failed("restart refused — not root"))
+        XCTAssertEqual(m.lastRestart, outcome)
+        XCTAssertEqual(daemon.unregisterCalls, 0)
+        XCTAssertEqual(daemon.registerCalls, 0)
     }
 
     // MARK: the launch-time attempt — once, and only when stale

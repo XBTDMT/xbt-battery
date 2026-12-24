@@ -1,6 +1,8 @@
 # ui-orphan-gate allowlist — #29 C1
 # =============================================================================================
-# One symbol per line, `# reason` required by convention. An entry that has since GAINED a reader
+# One entry per line, `# reason` required by convention. `file:Symbol` (a path suffix, e.g. a file name)
+# covers only that file's declaration. A bare `Symbol` still covers every declaration of that name, and
+# the gate prints a warning for it. An entry that has since GAINED a reader
 # FAILS the gate as STALE, so this file cannot rot into permanent amnesty: fixing an orphan forces
 # its line out of here.
 #
@@ -27,6 +29,7 @@ keepAwakeMenuCaveat # FP: read by QuickActionsMenu.build (same file), which Batt
 
 # ---- FALSE-POSITIVE: live, but not through a reader the sweep can model ---------------------------
 authState           # FP: NotificationSettingsView.swift declares the model AND the view that reads it
+app/Notifications/NotificationSettingsView.swift:razerAccess   # FP: same shape as authState — declared and read (devicesSection footer) in NotificationSettingsView.swift (spec 33 §5)
 displayLabel        # FP: an App Intents display surface — resolved by the framework, plus a same-file caller
 capturedLimit       # FP: not a UI string. Internal Top Up custody, @Published for persistence/observation
 partLabel           # FP: DeviceMerge.partLabel feeds DeviceBatteryComponent.label (same file), which DevicesPage renders as componentText. Was "LIVE" only via a doc comment in the pre-#30 popover.

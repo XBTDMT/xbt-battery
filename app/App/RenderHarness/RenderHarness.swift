@@ -224,7 +224,7 @@ enum RenderHarness {
         // Now's worst case: the longest helper guidance (a sticky verdict `refresh()` preserves) → a 2-line banner.
         let helperHealth = HelperHealthModel(service: FixtureDaemonService(),
                                              launchVerdict: (fixture == .nowWorst || fixture == .nowLongLead) ? .signatureMismatch : .enabled,
-                                             probe: FixtureDaemonProbe())
+                                             probe: FixtureDaemonProbe(), registrationGate: { .permitted })
         let helperClient = HelperClient()
         let loginItem = LoginItemModel(service: FixtureLoginItemService(), defaults: defaults)
 
