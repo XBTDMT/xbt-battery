@@ -208,7 +208,7 @@ enum NotificationDecision {
                     + "cooler surface will help it come down.",
                 threadIdentifier: "battery")
         case .topUpRestoreFailed(let n):
-            // QA round 1, T2 — DRAFT body copy for the owner; the title reuses the setup class's.
+            // QA round 1, T2 — body copy ruled by the owner 2026-12-24; the title reuses the setup class's.
             return NotificationPlan(identifier: cooldownKey(for: kind),
                 title: "Charge control",
                 body: "Battery couldn't set your limit back to \(n)% — set it in Battery's menu.",

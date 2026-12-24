@@ -31,7 +31,6 @@ keepAwakeMenuCaveat # FP: read by QuickActionsMenu.build (same file), which Batt
 authState           # FP: NotificationSettingsView.swift declares the model AND the view that reads it
 app/Notifications/NotificationSettingsView.swift:razerAccess   # FP: same shape as authState — declared and read (devicesSection footer) in NotificationSettingsView.swift (spec 33 §5)
 displayLabel        # FP: an App Intents display surface — resolved by the framework, plus a same-file caller
-capturedLimit       # FP: not a UI string. Internal Top Up custody, @Published for persistence/observation
 partLabel           # FP: DeviceMerge.partLabel feeds DeviceBatteryComponent.label (same file), which DevicesPage renders as componentText. Was "LIVE" only via a doc comment in the pre-#30 popover.
 
 # ---- REAL-ORPHAN: #30 redesign support pieces, built ahead of the tabs that render them -----------

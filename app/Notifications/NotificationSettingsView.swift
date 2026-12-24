@@ -161,7 +161,7 @@ struct NotificationSettingsView: View {
                             Text("\(pct)%").tag(pct)
                         }
                     }
-                    .accessibilityLabel("Mac warn at")   // QA round 1, H3 — DRAFT copy
+                    .accessibilityLabel("Mac warn at")   // QA round 1, H3 (ruled 2026-12-24)
                     // #EI-4 / C4. Opt-in and OFF by default: the popover Temperature row is the
                     // always-available, non-interrupting surface, and this only fires on the rising
                     // edge of a genuine heat episode (42 °C, re-armed below 37 °C).
@@ -210,12 +210,12 @@ struct NotificationSettingsView: View {
                         Text("\(pct)%").tag(Int?.some(pct))
                     }
                 }
-                .accessibilityLabel("Devices warn at")   // QA round 1, H3 — DRAFT copy
+                .accessibilityLabel("Devices warn at")   // QA round 1, H3 (ruled 2026-12-24)
                 Toggle("A device starts charging or is fully charged", isOn: Binding(
                     get: { model.deviceChargingEnabled },
                     set: { model.setDeviceChargingEnabled($0) }))
                 .toggleStyle(.switch)
-                Toggle("Read my Razer mouse's battery", isOn: Binding(
+                Toggle("Include my Razer mouse in alerts", isOn: Binding(
                     get: { model.razerEnabled },
                     set: { model.setRazerEnabled($0) }))
                 .toggleStyle(.switch)

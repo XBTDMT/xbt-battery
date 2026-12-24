@@ -88,9 +88,32 @@ public enum HelperUIState: Equatable, Sendable {
         case .requiresApproval: return "Approve the energy helper in System Settings → General → Login Items & Extensions."
         case .notRegistered:    return "Energy helper not registered yet."
         case .notFound:         return "Energy helper missing from the app bundle (packaging problem)."
-        case .needsManualReset: return "Energy helper registration is stuck. Run `sudo sfltool resetbtm` and reboot, then reopen the app."
-        case .signatureMismatch: return "The bundled energy helper's signature does not match the expected identity/team — rebuild and re-sign the app."
-        case .untrustedLocation: return "This copy of Battery isn't the installed one, so it won't set up the energy helper. Install Battery with scripts/install-release.sh and open it from Applications."
+        // QA round 1, wave D (ruled by the owner 2026-12-24): plain words on screen; the technical detail is
+        // `logDetail`, which the launch log line carries.
+        case .needsManualReset: return "The energy helper is stuck. Restart your Mac, then open Battery again."
+        case .signatureMismatch: return "This copy of Battery wasn't built to run its energy helper. Reinstall Battery."
+        case .untrustedLocation: return "Not the installed copy, so the energy helper is off. Open Battery from Applications."
+        }
+    }
+
+    /// The technical detail for the log (never shown on screen): the reset command, the signing cause, the
+    /// installer. nil where `guidance` already says everything.
+    public var logDetail: String? {
+        switch self {
+        case .needsManualReset:  return "registration is stuck — run `sudo sfltool resetbtm` and reboot, then reopen the app"
+        case .signatureMismatch: return "the bundled helper's signature does not match the expected identity/team — rebuild and re-sign the app"
+        case .untrustedLocation: return "this bundle is not root-owned and read-only — install with scripts/install-release.sh and open it from /Applications"
+        case .enabled, .requiresApproval, .notRegistered, .notFound: return nil
+        }
+    }
+
+    /// The banner's hover text where the screen sentence leaves out a fix the user may still need (wave D fix round 1,
+    /// review M-5): the stuck helper's reset command, so it is reachable without the log. nil = the sentence is all.
+    public var hoverDetail: String? {
+        switch self {
+        case .needsManualReset:
+            return guidance + " If it's still stuck, run sudo sfltool resetbtm in Terminal, then restart your Mac again."
+        case .enabled, .requiresApproval, .notRegistered, .notFound, .signatureMismatch, .untrustedLocation: return nil
         }
     }
 

@@ -33,8 +33,82 @@ final class PopoverBannerMapperTests: XCTestCase {
         let b = PopoverBannerMapper.banner(for: i)
         XCTAssertEqual(b?.severity, .helperAttention)
         XCTAssertEqual(b?.action, .openGeneral)   // D5-A3: setup required → Settings · General
-        XCTAssertEqual(b?.actionTitle, PopoverBannerStrings.setupAction)
         XCTAssertEqual(b?.message, PopoverBannerStrings.setupRequired)
+    }
+
+    // MARK: - QA round 1, wave D, pick 1C: the whole banner is the button; VoiceOver says it opens Settings
+
+    func testAClickableBannerSaysItOpensSettings() {
+        for set in [{ (i: inout PopoverBannerInputs) in i.setupRequired = true },
+                    { (i: inout PopoverBannerInputs) in i.degraded = true },
+                    { (i: inout PopoverBannerInputs) in i.autoEnergyHold = true },
+                    { (i: inout PopoverBannerInputs) in i.helperAttention = true; i.helperMessage = "x" }] {
+            var i = PopoverBannerInputs(); set(&i)
+            let b = PopoverBannerMapper.banner(for: i)
+            XCTAssertNotNil(b?.action)
+            XCTAssertEqual(b?.accessibilityHint, "Opens Settings")
+        }
+    }
+
+    func testABannerWithNoActionIsNotAButton() {
+        var i = PopoverBannerInputs(); i.lowPower = true
+        XCTAssertNil(PopoverBannerMapper.banner(for: i)?.accessibilityHint)
+    }
+
+    // MARK: - QA round 1, wave D, pick 5B: a refused Pause is a grey info note with no button
+
+    func testAPauseRefusalIsAGreyInfoNoteWithNoButton() {
+        for message in [ChargeStatusStrings.pauseRefusedDuringTopUp, ChargeStatusStrings.pauseRefusedDuringTopUpNoCancel] {
+            var i = PopoverBannerInputs(); i.chargeProblem = true; i.chargeProblemMessage = message
+            let b = PopoverBannerMapper.banner(for: i)
+            XCTAssertEqual(b?.message, message)
+            XCTAssertEqual(b?.symbol, "info.circle.fill")
+            XCTAssertEqual(b?.tint, .neutral)
+            XCTAssertNil(b?.action, "Settings cannot cancel a Top Up")
+            XCTAssertNil(b?.accessibilityHint)
+        }
+        var other = PopoverBannerInputs(); other.chargeProblem = true; other.chargeProblemMessage = "limit was changed outside the app"
+        XCTAssertEqual(PopoverBannerMapper.banner(for: other)?.tint, .attention, "every other charge problem stays a warning")
+        XCTAssertEqual(PopoverBannerMapper.banner(for: other)?.action, .openGeneral)
+    }
+
+    func testAPauseInfoNoteNeverTakesTheSlotFromAWarning() {
+        // Wave D fix round 1 (review M-6): at equal rank the grey note yields to every warning.
+        var held = PopoverBannerInputs()
+        held.chargeProblem = true; held.chargeProblemMessage = ChargeStatusStrings.pauseRefusedDuringTopUp
+        held.autoEnergyHold = true
+        XCTAssertEqual(PopoverBannerMapper.banner(for: held)?.message, PopoverBannerStrings.autoEnergyHold)
+        var lowPower = PopoverBannerInputs()
+        lowPower.chargeProblem = true; lowPower.chargeProblemMessage = ChargeStatusStrings.pauseRefusedDuringTopUpNoCancel
+        lowPower.lowPower = true
+        XCTAssertEqual(PopoverBannerMapper.banner(for: lowPower)?.tint, .lowPower)
+        var degraded = PopoverBannerInputs()
+        degraded.chargeProblem = true; degraded.chargeProblemMessage = ChargeStatusStrings.pauseRefusedDuringTopUp
+        degraded.degraded = true
+        XCTAssertEqual(PopoverBannerMapper.banner(for: degraded)?.message, PopoverBannerStrings.degraded,
+                       "the standing read-back note keeps its place too")
+        var alone = PopoverBannerInputs()
+        alone.chargeProblem = true; alone.chargeProblemMessage = ChargeStatusStrings.pauseRefusedDuringTopUp
+        XCTAssertEqual(PopoverBannerMapper.banner(for: alone)?.message, ChargeStatusStrings.pauseRefusedDuringTopUp,
+                       "alone it still shows")
+        var fault = PopoverBannerInputs()
+        fault.chargeProblem = true; fault.chargeProblemMessage = "limit was changed outside the app"
+        fault.autoEnergyHold = true
+        XCTAssertEqual(PopoverBannerMapper.banner(for: fault)?.message, "limit was changed outside the app",
+                       "a real charge problem still outranks the holds")
+    }
+
+    func testTheBannerHoverCarriesTheHelperDetailWhenThereIsOne() {
+        var stuck = PopoverBannerInputs()
+        stuck.helperAttention = true
+        stuck.helperMessage = HelperUIState.needsManualReset.guidance
+        stuck.helperHover = HelperUIState.needsManualReset.hoverDetail
+        let b = PopoverBannerMapper.banner(for: stuck)
+        XCTAssertEqual(b?.message, "The energy helper is stuck. Restart your Mac, then open Battery again.")
+        XCTAssertTrue(b?.hoverText.contains("sudo sfltool resetbtm") == true, b?.hoverText ?? "nil")
+        var plain = PopoverBannerInputs(); plain.helperAttention = true; plain.helperMessage = "Approve the energy helper."
+        XCTAssertEqual(PopoverBannerMapper.banner(for: plain)?.hoverText, "Approve the energy helper.",
+                       "no detail: the hover is the sentence, as before")
     }
 
     func testHelperAttentionUsesInjectedMessageAndRoutesToGeneral() {

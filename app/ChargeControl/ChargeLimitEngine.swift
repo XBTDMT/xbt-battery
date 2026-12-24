@@ -193,6 +193,9 @@ final class ChargeLimitEngine: ObservableObject {
     /// limit is the Top Up's temporary 100, so `pause()` must not capture it as the one to restore.
     /// NOT `@Published`: both surfaces read the controller's own phase.
     private(set) var topUpInProgress = false
+    /// QA round 1, wave D (R-c): whether that Top Up offers Cancel (`TopUpController.canCancel`), so the refusal
+    /// note says "or cancel it" only when it can be done.
+    private(set) var topUpCanCancel = false
 
     /// B1: mirrors `setupFlow.state == .readyDegraded` (the app updates this; the same canonical signal
     /// popover L227 keys on, not a new heuristic). When true, a read-back-unavailable after a successful
@@ -283,10 +286,12 @@ final class ChargeLimitEngine: ObservableObject {
     /// The armed cadence driver for the shared poll loop (10 s armed / 60 s passive).
     var wantsFastPolling: Bool { confirm.isWindowArmed }
 
-    func noteTopUp(inProgress: Bool) {
+    func noteTopUp(inProgress: Bool, canCancel: Bool = false) {
         topUpInProgress = inProgress
-        // The refusal is only true while a Top Up is.
-        if !inProgress, engineNote == ChargeStatusStrings.pauseRefusedDuringTopUp { engineNote = nil }
+        topUpCanCancel = inProgress && canCancel
+        guard let note = engineNote, ChargeStatusStrings.isPauseRefusal(note) else { return }
+        // The refusal is only true while a Top Up is, and says "or cancel it" only while Cancel is offered.
+        engineNote = inProgress ? ChargeStatusStrings.pauseBlockedByTopUpHint(canCancel: topUpCanCancel) : nil
     }
 
     // MARK: - user commands
@@ -325,7 +330,7 @@ final class ChargeLimitEngine: ObservableObject {
         guard !commandInFlight else { return .busy }
         // Refused here, so no surface can capture the Top Up's 100 as the limit to restore.
         guard !topUpInProgress else {
-            engineNote = ChargeStatusStrings.pauseRefusedDuringTopUp
+            engineNote = ChargeStatusStrings.pauseBlockedByTopUpHint(canCancel: topUpCanCancel)
             return .busy
         }
         commandInFlight = true

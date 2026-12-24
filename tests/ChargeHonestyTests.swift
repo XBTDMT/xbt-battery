@@ -335,12 +335,22 @@ final class ChargeHonestyMissedFailureTests: XCTestCase {
 final class PopoverDetailStringsTests: XCTestCase {
 
     func test_topUpProgress_showsTheLiveClimb() {
-        XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: 87), "87% → 100%")
-        XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: 100), "100% → 100%")
+        // Wave D, pick 3B: the progress line reads "Topping up · 32% → 100%".
+        XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: 87), "Topping up · 87% → 100%")
+        XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: 100), "Topping up · 100% → 100%")
     }
 
     func test_topUpProgress_fallsBackOnlyWhenTheSoCIsUnread() {
-        XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: nil), "Top Up")
+        XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: nil), "Topping up")
+    }
+
+    func test_topUpProgress_saysTheLimitIsBeingSetBackWhileItIs() {
+        // Wave D fix round 1 (review M-7): "Topping up" only while it is; reverting / retrying name the restore.
+        XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: 100, restoring: true, restoringTo: 80), "Setting your limit back to 80%…")
+        XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: nil, restoring: true, restoringTo: 85), "Setting your limit back to 85%…")
+        XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: 100, restoring: true, restoringTo: nil), "Setting your limit back…")
+        XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: 87, restoring: false, restoringTo: 80), "Topping up · 87% → 100%",
+                       "the captured limit is known during the climb too; only the phase decides the words")
     }
 
     func test_historyEmpty_namesWhenRecordingStarted() {

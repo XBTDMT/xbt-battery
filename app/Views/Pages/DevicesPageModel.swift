@@ -26,7 +26,15 @@ enum DevicesPageModel {
 
     /// The card note the page actually PRINTS: only a failed read (`.unavailable`) shows its reason; `.noneConnected`
     /// has a note string but the card says "No devices reporting" instead, so it is not a note on the page.
+    /// Wave D fix round 1: the printed note is the plain sentence wherever it shows (alone, folded, or in the notes
+    /// card); the technical reason is `cardNoteDetail`, for the hover and the log.
     static func cardNote(_ state: DeviceReadState) -> String? {
+        if case .unavailable = state { return deviceReadRest }
+        return nil
+    }
+
+    /// The failed read's technical sentence ("Device batteries unavailable — <why>."), never printed on the page.
+    static func cardNoteDetail(_ state: DeviceReadState) -> String? {
         if case .unavailable = state { return state.note }
         return nil
     }
@@ -68,7 +76,7 @@ enum DevicesPageModel {
             return "+\(moreCount) more \(moreCount == 1 ? "note" : "notes") ›"
         }
         var cardTitle: String { "All \(all.count) notes, most serious first" }
-        /// VoiceOver on the resting line: "Device batteries unavailable, and 1 more note".
+        /// VoiceOver on the resting line: "Some device batteries couldn't be read, and 1 more note".
         var accessibilityLabel: String {
             guard isFolded else { return lead.text }
             return "\(restText), and \(moreCount) more \(moreCount == 1 ? "note" : "notes")"
@@ -87,13 +95,18 @@ enum DevicesPageModel {
     }
 
     /// Characters a short form may use so "<short> +N more notes ›" stays on ONE line at 10.5 pt in the page's
-    /// ≈ 296 pt width (≈ 53 characters a line, the label and its two spaces take up to 17).
-    static let restBudget = 36
+    /// ≈ 296 pt width (≈ 53 characters a line, the label and its two spaces take up to 17). 38 since wave D (2026-12-24):
+    /// the ruled device-read line "Some device batteries couldn't be read" is 38 characters; the `powered-worst-notes`
+    /// renders show it still rests on one line with "+1 more note ›".
+    static let restBudget = 38
 
     /// The note's short form, never cut mid-sentence: the part before " — " (both notes are "<what> — <why>",
     /// `DeviceReadState.note` / `PhoneBatteryModel.note`) when it fits; else the whole text when it fits (the
     /// phone's beacon note has no dash); else a hand-written per-kind summary that names only what the note is about.
     static func restForm(_ note: WirelessNote) -> String {
+        // QA round 1, wave D (ruled by the owner 2026-12-24): the device-read note rests in plain words. The full
+        // note, reason included, is the card's.
+        if note.kind == .deviceRead { return deviceReadRest }
         let text = note.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let dash = text.range(of: " — ") {
             let head = String(text[..<dash.lowerBound]).trimmingCharacters(in: .whitespaces)
@@ -102,10 +115,13 @@ enum DevicesPageModel {
             return text
         }
         switch note.kind {
-        case .deviceRead: return "Device batteries unavailable"
+        case .deviceRead: return deviceReadRest
         case .phone:      return "iPhone note"
         }
     }
+
+    /// The device-read note's resting line (section 2, "My draft").
+    static let deviceReadRest = "Some device batteries couldn't be read"
 
     private static func isBlank(_ s: String) -> Bool { s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -203,8 +219,11 @@ enum DevicesPageModel {
         let overflow: Int
     }
 
-    /// Lowest charge first (name as the tiebreak so the order is stable), capped at `rowCap`.
-    static func rows(_ devices: [DeviceBattery], cap: Int = rowCap) -> RowSet {
+    /// Reader order, capped at `rowCap` — except that devices at or below their warn level come first (QA round 1,
+    /// wave D, pick 4A, ruled by the owner 2026-12-24: "+N more" must never hide the device that needs you). Both groups
+    /// keep reader order. `warnLevel` is the user's "Devices warn at" (nil = each device's own level, else 20) — the
+    /// same level the device alerts use (`DeviceAlertRules`).
+    static func rows(_ devices: [DeviceBattery], cap: Int = rowCap, warnLevel: Int? = nil) -> RowSet {
         var all: [Row] = []
         for d in devices {
             let isCharging = d.components.contains { $0.charging == true }
@@ -214,9 +233,21 @@ enum DevicesPageModel {
                            percent: representativePercent(d.components),
                            charging: isCharging))
         }
-        // R15: the mock lists devices in the order the reader reports them (AirPods first); no re-sort.
+        // R15: the mock lists devices in the order the reader reports them (AirPods first); no re-sort beyond the
+        // low-first partition.
+        let low = Set(devices.filter { isAtOrBelowWarnLevel($0, warnLevel: warnLevel) }.map(\.id))
+        all = all.filter { low.contains($0.id) } + all.filter { !low.contains($0.id) }
         let shown = Array(all.prefix(cap))
         return RowSet(rows: shown, overflow: max(0, all.count - shown.count))
+    }
+
+    /// A device needs the user exactly when one of its parts would alert as low: the alert rules' own readings (the
+    /// buds folded to the lower one, the case on its own, 0 % unread) and their low test — at or below the level, or
+    /// very low (≤ 10) whatever the level (wave D fix round 1, review M-9).
+    static func isAtOrBelowWarnLevel(_ device: DeviceBattery, warnLevel: Int?) -> Bool {
+        DeviceAlertRules.readings(from: [device]).contains { r in
+            DeviceAlertRules.isLow(percent: r.percent, level: warnLevel ?? r.lowWarnLevel ?? DeviceAlertRules.defaultLowLevel)
+        }
     }
 
     /// The bar / sort figure: min over the non-case components, else min over all, else 0.

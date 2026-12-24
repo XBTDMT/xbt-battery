@@ -12,8 +12,12 @@ struct DeviceAlertReading: Equatable, Sendable {
     let percent: Int
     let charging: Bool?
     let lowWarnLevel: Int?
-    /// "Left"/"Right" for the lower bud; nil otherwise.
+    /// "Left"/"Right" for the lower bud; nil otherwise — and nil on a buds event when BOTH buds are low (wave D fix
+    /// round 1: the copy then says "Buds are low — put them in the case").
     let budLabel: String?
+    /// The other bud's percent when both buds read (the buds part only); nil otherwise. `observe` uses it to tell
+    /// "both buds are low", which needs the level, from "one bud is low".
+    var otherBudPercent: Int? = nil
 }
 
 enum DeviceAlertEvent: Equatable, Sendable {
@@ -22,6 +26,12 @@ enum DeviceAlertEvent: Equatable, Sendable {
 
 struct DeviceAlertRules {
     static let defaultLowLevel = 20, veryLowLevel = 10, rearmMargin = 5
+
+    /// THE low test, for a read part (`percent` > 0) not charging: at or below the level, or very low (≤ 10) whatever
+    /// the level. Exactly when `advance` posts `.low` or `.veryLow` from a fresh part; the Devices page orders by it.
+    static func isLow(percent: Int, level: Int) -> Bool {
+        percent > 0 && (percent <= veryLowLevel || percent <= level)
+    }
     private static let fullLevel = 100, chargedRearmBelow = 95
 
     private struct PartState {
@@ -71,7 +81,9 @@ struct DeviceAlertRules {
             out.removeAll { (claims[$0.part]?.count ?? 0) > 1 || $0.percent == 0 }
             let buds = [left.map { ("Left", $0) }, right.map { ("Right", $0) }].compactMap { $0 }
             if let lower = buds.min(by: { $0.1.percent < $1.1.percent }) {
-                out.append(reading(.buds, lower.1, charging: lower.1.charging, budLabel: lower.0))
+                var r = reading(.buds, lower.1, charging: lower.1.charging, budLabel: lower.0)
+                if buds.count == 2 { r.otherBudPercent = buds.first { $0.0 != lower.0 }?.1.percent }
+                out.append(r)
             }
             return out
         }
@@ -94,8 +106,8 @@ struct DeviceAlertRules {
             let key = "\(reading.deviceID)|\(reading.part.rawValue)"
             partOwners[key] = (reading.deviceID, source)
             var state = parts[key] ?? PartState()
-            events += Self.advance(&state, with: reading,
-                                   level: settings.lowThreshold ?? reading.lowWarnLevel ?? Self.defaultLowLevel)
+            let level = settings.lowThreshold ?? reading.lowWarnLevel ?? Self.defaultLowLevel
+            events += Self.advance(&state, with: Self.namingBothBudsWhenLow(reading, level: level), level: level)
             parts[key] = state
         }
         if seeding { return [] }
@@ -105,6 +117,18 @@ struct DeviceAlertRules {
             case .charging, .charged: return settings.chargingEnabled
             }
         }
+    }
+
+    /// Wave D fix round 1 (review M-3): a buds reading whose other bud is low too names no bud, so the notice
+    /// speaks of both.
+    private static func namingBothBudsWhenLow(_ reading: DeviceAlertReading, level: Int) -> DeviceAlertReading {
+        guard reading.part == .buds, let other = reading.otherBudPercent, isLow(percent: other, level: level) else {
+            return reading
+        }
+        return DeviceAlertReading(deviceID: reading.deviceID, name: reading.name, deviceClass: reading.deviceClass,
+                                  part: reading.part, percent: reading.percent, charging: reading.charging,
+                                  lowWarnLevel: reading.lowWarnLevel, budLabel: nil,
+                                  otherBudPercent: reading.otherBudPercent)
     }
 
     private static func advance(_ state: inout PartState, with reading: DeviceAlertReading,

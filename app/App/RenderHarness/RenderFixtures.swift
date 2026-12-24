@@ -34,6 +34,9 @@ enum RenderFixture: String, CaseIterable {
     case parity
     case nowWorst = "now-worst"
     case nowLongLead = "now-longlead"
+    /// QA round 1, wave D, pick 3B (ruled by the owner 2026-12-24): a Top Up climbing — the limit strip at full width and
+    /// the progress line ("Topping up · 32% → 100%" + Cancel) under it, the one state that grows the controls card.
+    case nowTopUp = "now-topup"
     case automationWorst = "automation-worst"
     case automationKeepAwake = "automation-keepawake"
     /// 31 stage 4 · Devices "Powered by this Mac": the option-1 pair (paired in parity.sh), the worst case, and
@@ -75,7 +78,7 @@ enum RenderFixture: String, CaseIterable {
         switch self {
         case .nowWorst, .nowLongLead, .automationWorst, .automationKeepAwake: true
         case .parity, .selfTest, .showcase, .showcasePowered, .poweredOnPower, .poweredOnBattery, .poweredWorst, .poweredWorstNotes, .poweredWorstNotesAdapterOK,
-             .poweredNotesSinglePort, .poweredUnread, .healthHistoryNote: false
+             .poweredNotesSinglePort, .poweredUnread, .healthHistoryNote, .nowTopUp: false
         }
     }
 

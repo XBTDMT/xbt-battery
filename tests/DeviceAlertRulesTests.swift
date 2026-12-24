@@ -132,7 +132,7 @@ final class DeviceAlertRulesTests: XCTestCase {
         XCTAssertEqual(see(pods(left: 25)), [])
         XCTAssertEqual(see(pods(left: 15)), [.low(DeviceAlertReading(
             deviceID: "P", name: "AirPods Pro", deviceClass: .airpods, part: .buds, percent: 15,
-            charging: false, lowWarnLevel: nil, budLabel: "Left"))])
+            charging: false, lowWarnLevel: nil, budLabel: "Left", otherBudPercent: 60))])
         XCTAssertEqual(see(pods(left: 15)), [])
     }
 
@@ -169,7 +169,7 @@ final class DeviceAlertRulesTests: XCTestCase {
             DeviceAlertReading(deviceID: "P", name: "AirPods Pro", deviceClass: .airpods, part: .caseBattery,
                                percent: 15, charging: false, lowWarnLevel: nil, budLabel: nil),
             DeviceAlertReading(deviceID: "P", name: "AirPods Pro", deviceClass: .airpods, part: .buds,
-                               percent: 30, charging: false, lowWarnLevel: nil, budLabel: "Right"),
+                               percent: 30, charging: false, lowWarnLevel: nil, budLabel: "Right", otherBudPercent: 40),
         ])
     }
 
@@ -291,5 +291,59 @@ final class DeviceAlertRulesTests: XCTestCase {
         XCTAssertEqual(see([r(40, warn: 30)], settings: fifteen), [])
         XCTAssertEqual(see([r(25, warn: 30)], settings: fifteen), [], "the device's 30 is not used")
         XCTAssertEqual(see([r(15, warn: 30)], settings: fifteen), [.low(r(15, warn: 30))])
+    }
+
+    // MARK: wave D fix round 1 (review M-3): "them" when both buds are low, from live readings
+
+    private func pods(left: Int, right: Int) -> DeviceBattery {
+        DeviceBattery(id: "P", name: "AirPods Pro", deviceClass: .airpods, components: [
+            DeviceBatteryComponent(label: "Left", percent: left, charging: false),
+            DeviceBatteryComponent(label: "Right", percent: right, charging: false),
+        ], address: nil, asOf: 0)
+    }
+
+    private func bodies(_ events: [DeviceAlertEvent]) -> [String] { events.map { DeviceAlertCopy.plan(for: $0).body } }
+
+    func testBothBudsLowSaysPutThemInTheCase() {
+        XCTAssertEqual(see(DeviceAlertRules.readings(from: [pods(left: 60, right: 70)])), [])
+        XCTAssertEqual(bodies(see(DeviceAlertRules.readings(from: [pods(left: 12, right: 15)]))),
+                       ["Buds are low — put them in the case"])
+    }
+
+    func testOneBudLowNamesItAndSaysIt() {
+        XCTAssertEqual(see(DeviceAlertRules.readings(from: [pods(left: 60, right: 70)])), [])
+        XCTAssertEqual(bodies(see(DeviceAlertRules.readings(from: [pods(left: 12, right: 60)]))),
+                       ["Left bud is low — put it in the case"])
+    }
+
+    func testBothBudsVeryLowSaysThem() {
+        XCTAssertEqual(see(DeviceAlertRules.readings(from: [pods(left: 60, right: 70)])), [])
+        XCTAssertEqual(bodies(see(DeviceAlertRules.readings(from: [pods(left: 8, right: 9)]))),
+                       ["Buds are very low — put them in the case"])
+    }
+
+    func testBothBudsLowUsesTheUsersLevelForTheOtherBud() {
+        let thirty = DeviceAlertSettings(lowEnabled: true, chargingEnabled: true, lowThreshold: 30)
+        XCTAssertEqual(see(DeviceAlertRules.readings(from: [pods(left: 60, right: 70)]), settings: thirty), [])
+        XCTAssertEqual(bodies(see(DeviceAlertRules.readings(from: [pods(left: 25, right: 28)]), settings: thirty)),
+                       ["Buds are low — put them in the case"], "28 is low at the user's 30")
+    }
+
+    // MARK: wave D fix round 1 (review M-9): one low test, shared with the Devices page's order
+
+    func testIsLowIsExactlyWhenAFreshPartWouldAlert() {
+        for own in [nil, 5, 15, 35] as [Int?] {
+            for user in [nil, 10, 20, 40] as [Int?] {
+                for p in 1...100 {
+                    var fresh = DeviceAlertRules()
+                    let settings = DeviceAlertSettings(lowEnabled: true, chargingEnabled: true, lowThreshold: user)
+                    _ = fresh.observe([r(100, warn: own)], from: .accessories, settings: settings)
+                    let fired = !fresh.observe([r(p, warn: own)], from: .accessories, settings: settings).isEmpty
+                    let level = user ?? own ?? DeviceAlertRules.defaultLowLevel
+                    XCTAssertEqual(DeviceAlertRules.isLow(percent: p, level: level), fired, "p \(p) own \(String(describing: own)) user \(String(describing: user))")
+                }
+            }
+        }
+        XCTAssertFalse(DeviceAlertRules.isLow(percent: 0, level: 20), "0 % is unread")
     }
 }

@@ -233,6 +233,10 @@ enum PageGate {
                         reason: "banner up + keep-awake on, the LONGEST command outcome as the lead (\"Scheduled: \" + "
                             + "neverReachedLimit) with the High Power and auto notes — G-9: the lead rests in its "
                             + "short form (two lines, never cut), the full text is the card's first entry"),
+        ExpectedVerdict("now", "now-topup", .ok,
+                        reason: "spec 30 §16 row \"35 · Now · Top Up row\" (QA round 1, pick 3B, ruled by the owner 2026-12-24): "
+                            + "a Top Up climbing — the strip keeps its five buttons, the progress line + Cancel sit under it "
+                            + "(the card grows ≈ 26 pt only while a Top Up runs)"),
         ExpectedVerdict("automation", "automation-worst", .scrolls,
                         reason: "the full schedule + \"Sleeps after\" + the energy auto-note + one sleep/wake "
                             + "status line — O4 (owner, 2026-09-28): may scroll with the Q1 cue (30-spec §16)"),

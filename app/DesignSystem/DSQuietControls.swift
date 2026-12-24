@@ -40,10 +40,10 @@ struct DSStrip<T: Hashable>: View {
     }
 }
 
-/// A text action in the accent (11.5 pt). `dim` renders it secondary for a de-emphasized action.
+/// A text action in the accent (11.5 pt). The grey `dim` variant is gone (QA round 1, wave D, pick 7B, ruled by the owner
+/// 2026-12-24): an action in label grey read as part of the label beside it ("On · 1 hr left Off").
 struct DSTextAction: View {
     let title: String
-    var dim = false
     var role: ButtonRole? = nil
     let action: () -> Void
 
@@ -51,7 +51,7 @@ struct DSTextAction: View {
         Button(role: role, action: action) {
             Text(title)
                 .font(.system(size: 11.5))
-                .foregroundStyle(role == .destructive ? DSColor.critical : (dim ? DSSurface.text2 : DSColor.accent))
+                .foregroundStyle(role == .destructive ? DSColor.critical : DSColor.accent)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

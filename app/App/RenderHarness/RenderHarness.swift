@@ -53,6 +53,7 @@ enum RenderHarness {
         tabs.map { RenderVariant(page: .tab($0), fixture: .parity) }
         + [RenderVariant(page: .tab(.now), fixture: .nowWorst),
            RenderVariant(page: .tab(.now), fixture: .nowLongLead),
+           RenderVariant(page: .tab(.now), fixture: .nowTopUp),
            RenderVariant(page: .tab(.automation), fixture: .automationWorst),
            RenderVariant(page: .tab(.automation), fixture: .automationKeepAwake)]
         + [RenderVariant(page: .tab(.devices), fixture: .poweredOnPower),
@@ -169,7 +170,8 @@ enum RenderHarness {
         let schedule = ScheduleRunner(engine: engine, store: FixtureScheduleStore(), clock: FixtureScheduleClock(),
                                       pacer: FixtureSchedulePacer(), isSetupReady: { true })
         let topUp = TopUpController(engine: engine,
-                                    reading: { TopUpController.Reading(soc: soc, onAC: false) },
+                                    // The Top Up fixture climbs on AC (a Top Up needs the charger); every other page is on battery.
+                                    reading: { TopUpController.Reading(soc: soc, onAC: fixture == .nowTopUp) },
                                     store: FixtureTopUpStore(), now: { now })
         let history = HistoryStore(root: historyRoot, now: nowEpoch)
         // The notes worst case also has the wireless card's OWN note: a failed IOPS read (the longest real reason) whose
@@ -350,6 +352,15 @@ enum RenderHarness {
             try promise(fixture, "two-line banner", g.helperHealth.registration == .signatureMismatch)
             try promise(fixture, "High Power note", g.energyMode.highPowerNote != nil)
             try promise(fixture, "auto note (not a hold)", g.autoEnergy.autoNote != nil && !g.autoEnergy.isHolding)
+        case .nowTopUp:
+            // The real controller, started the way the button starts it: the fixture runner takes the Set 100. The
+            // app mirrors the setup state into the engine before any Set (BatteryApp's setupFlow sink); without it a
+            // degraded read-back would add a caveat the app never shows in this state.
+            g.engine.readBackDegraded = g.setupFlow.state == .readyDegraded
+            let start = await g.topUp.topUp()
+            try promise(fixture, "a Top Up climbing with Cancel offered",
+                        start == .started && g.topUp.phase == .climbing && g.topUp.canCancel)
+            try promise(fixture, "the live SoC on the progress line", g.topUp.soc == 32)
         case .poweredOnPower, .poweredOnBattery:
             try promise(fixture, "three named wired rows",
                         g.portSource.display.rows.map(\.name) == ["iPhone", "T7 Shield", "Magic Keyboard"])

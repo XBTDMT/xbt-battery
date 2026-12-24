@@ -182,26 +182,30 @@ struct BatteryPopoverView: View {
         // Wh row · "Who spent it" · app strip · controls card · closing line — with seven EQUAL gaps. Owner,
         // 2026-09-09 22:19, side by side: "the spacing for everything … look nothing alike" against the
         // fixed-gap build. So: one flexible Spacer between every child, nothing else.
+        // Wave D (spec 30 §16 row "35 · Now · spacer floor"): every gap has a 4 pt floor, not the ≈ 8 pt system
+        // default — the Automation page's ISSUE-12 lever 2. At rest the gaps still share the leftover height equally
+        // (the picture is unchanged); only a page that would not fit — a Top Up's progress line (pick 3B) under a
+        // two-line banner and a two-line note — gives up the extra 4 pt per gap instead of truncating.
         VStack(alignment: .leading, spacing: 0) {
             if let banner {
                 rootBanner(banner).lineLimit(2)
-                Spacer()
+                Spacer(minLength: 4)
             }
             nowHero(s)
-            Spacer()
+            Spacer(minLength: 4)
             nowTodayLabelRow
-            Spacer()
+            Spacer(minLength: 4)
             nowStrip
-            Spacer()
+            Spacer(minLength: 4)
             nowWhRow
-            Spacer()
+            Spacer(minLength: 4)
             DSSectionLabel(title: "Who spent it", caption: whoSpentItCaption)
-            Spacer()
+            Spacer(minLength: 4)
             nowAppsStrip
-            Spacer()
+            Spacer(minLength: 4)
             nowControlsCard
             nowHonestyLines
-            Spacer()
+            Spacer(minLength: 4)
             // §14-U3: the frame never moves, so when a banner is present the lowest-value line yields.
             if banner == nil { nowClosingLine }
         }
@@ -470,35 +474,47 @@ struct BatteryPopoverView: View {
         let s = monitor.snapshot
         let source: EnergySource = (s.powerSource == .ac) ? .charger : .battery
         VStack(alignment: .leading, spacing: 11) {
-            HStack(spacing: 10) {
-                DSStrip(selection: limitSelectionBinding,
-                        pairs: ChargeShortcuts.validLimitValues.map { ($0, "\($0)") },
-                        isEnabled: chargeLimitSupported && !engine.commandInFlight)
-                DSTextAction(title: engine.isPaused ? "Resume" : "Pause") {
-                    Task { _ = engine.isPaused ? await engine.resume() : await engine.pause() }
-                }
-                .fixedSize()
-                .disabled(topUp.isInProgress)   // the engine refuses Pause while a Top Up is active
-                .help(topUp.isInProgress ? ChargeStatusStrings.pauseBlockedByTopUpHint(canCancel: topUp.canCancel) : "")
-                .accessibilityHint(topUp.isInProgress
-                    ? ChargeStatusStrings.pauseBlockedByTopUpHint(canCancel: topUp.canCancel) : "")
-                if topUp.isInProgress {
-                    // the climb pill: live SoC → 100, plus its only exit (C9)
-                    HStack(spacing: 3) {
-                        ProgressView().controlSize(.mini)
-                        Text(PopoverDetailStrings.topUpProgress(soc: topUp.soc))
-                            .font(.system(size: 11.5).monospacedDigit()).foregroundStyle(DSColor.accent)
+            VStack(alignment: .leading, spacing: 8) {   // mock 35 §3 B: the progress line sits 8 pt under the strip
+                HStack(spacing: 10) {
+                    DSStrip(selection: limitSelectionBinding,
+                            pairs: ChargeShortcuts.validLimitValues.map { ($0, "\($0)") },
+                            isEnabled: chargeLimitSupported && !engine.commandInFlight)
+                    DSTextAction(title: engine.isPaused ? "Resume" : "Pause") {
+                        Task { _ = engine.isPaused ? await engine.resume() : await engine.pause() }
                     }
-                    if topUp.canCancel { DSTextAction(title: "Cancel", dim: true) { Task { await topUp.cancel() } } }
-                } else {
-                    DSTextAction(title: "Top up") { Task { await topUp.topUp() } }
-                        .fixedSize()
-                        .disabled(engine.isPaused)
-                        .help(engine.isPaused ? ChargeStatusStrings.topUpRefusedWhilePaused : "")
-                        .accessibilityHint(engine.isPaused ? ChargeStatusStrings.topUpRefusedWhilePaused : "")
+                    .fixedSize()
+                    .disabled(topUp.isInProgress)   // the engine refuses Pause while a Top Up is active
+                    .help(topUp.isInProgress ? ChargeStatusStrings.pauseBlockedByTopUpHint(canCancel: topUp.canCancel) : "")
+                    .accessibilityHint(topUp.isInProgress
+                        ? ChargeStatusStrings.pauseBlockedByTopUpHint(canCancel: topUp.canCancel) : "")
+                    if !topUp.isInProgress {
+                        DSTextAction(title: "Top up") { Task { await topUp.topUp() } }
+                            .fixedSize()
+                            .disabled(engine.isPaused)
+                            .help(engine.isPaused ? ChargeStatusStrings.topUpRefusedWhilePaused : "")
+                            .accessibilityHint(engine.isPaused ? ChargeStatusStrings.topUpRefusedWhilePaused : "")
+                    }
+                }
+                .disabled(engine.commandInFlight)
+                if topUp.isInProgress {
+                    // Wave D, pick 3B (ruled by the owner 2026-12-24): while a Top Up runs the strip keeps all five buttons at
+                    // full width; the climb (live SoC → 100) and its only exit (C9) sit on their own line, which exists
+                    // only while the Top Up does.
+                    HStack(spacing: 10) {
+                        Text(PopoverDetailStrings.topUpProgress(
+                            soc: topUp.soc,
+                            restoring: topUp.phase == .reverting || topUp.phase == .revertPending,
+                            restoringTo: topUp.capturedLimit))
+                            .font(.system(size: 11.5).monospacedDigit()).foregroundStyle(DSColor.accent)
+                            .lineLimit(1)
+                            .padding(.horizontal, 8).padding(.vertical, 2)
+                            .background(DSColor.accent.opacity(0.18), in: Capsule())
+                        Spacer(minLength: 4)
+                        if topUp.canCancel { DSTextAction(title: "Cancel") { Task { await topUp.cancel() } } }
+                    }
+                    .disabled(engine.commandInFlight)
                 }
             }
-            .disabled(engine.commandInFlight)
             HStack(spacing: 10) {
                 DSStrip(selection: energyModeCardBinding(source: source, activeMode: s.energyMode),
                         pairs: energyMode.availableModes.map { ($0, EnergyModePresentation.label($0)) },
@@ -735,6 +751,7 @@ struct BatteryPopoverView: View {
         if helperHealth.registration != .enabled {
             inputs.helperAttention = true
             inputs.helperMessage = helperHealth.registration.guidance
+            inputs.helperHover = helperHealth.registration.hoverDetail
         } else if helperClient.helperUnreachable {
             inputs.helperAttention = true
             // B4: was a flat "Energy helper isn't responding right now." for three different failures.
@@ -798,8 +815,7 @@ struct BatteryPopoverView: View {
 
     @ViewBuilder private func rootBanner(_ c: PopoverBannerContent) -> some View {
         DSBanner(symbol: c.symbol, message: c.message, tint: bannerTint(c.tint),
-                 actionTitle: c.actionTitle,
-                 action: bannerAction(c.action))
+                 action: bannerAction(c.action), actionHint: c.accessibilityHint, hoverText: c.hoverText)
     }
 
     /// D5-A3: map the banner's routed action to the app-level SettingsRouter (charge-control family →

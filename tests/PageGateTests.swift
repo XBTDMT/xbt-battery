@@ -146,7 +146,8 @@ final class PageGateTests: XCTestCase {
         XCTAssertEqual(Set(pairs), [
             "now × parity", "day × parity", "energy × parity", "health × parity",
             "devices × parity", "automation × parity",
-            "now × now-worst", "now × now-longlead", "automation × automation-worst", "automation × automation-keepawake",
+            "now × now-worst", "now × now-longlead", "now × now-topup",
+            "automation × automation-worst", "automation × automation-keepawake",
             "devices × powered-on-power", "devices × powered-on-battery", "devices × powered-worst", "devices × powered-worst-notes",
             "devices × powered-worst-notes-adapter-ok", "devices × powered-notes-single-port", "devices × powered-unread",
             "health × history-note",

@@ -759,7 +759,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onMigrationNotice: { [weak self] in self?.showOneTimeMigrationNotice() },
             logger: { NSLog("battery_app: %@", $0) })
         helperHealth.applyLaunchVerdict(state)
-        NSLog("battery_app: energy helper status = \(state) — \(state.guidance)")
+        NSLog("battery_app: energy helper status = \(state) — \(state.guidance)\(state.logDetail.map { " (\($0))" } ?? "")")
         // QA round 1, F1: every later read of an approved helper (the health model's refresh) re-arms it.
         loginItemsRearmCancellable = helperHealth.$registration.sink {
             LoginItemsAutoOpen.rearmIfEnabled(state: $0, defaults: .standard)
@@ -1372,7 +1372,12 @@ struct UninstallSettingsView: View {
                             HStack(alignment: .top, spacing: 8) {
                                 stepIcon(step.status)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(step.title).font(.callout)
+                                    HStack(spacing: 6) {
+                                        Text(step.title).font(.callout)
+                                        if let word = step.status.word {   // wave D, R-b: "skipped", never ✓
+                                            Text(word).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
                                     if case .failed(let reason) = step.status {
                                         Text(reason).font(.caption).foregroundStyle(.secondary)
                                             .fixedSize(horizontal: false, vertical: true)
@@ -1421,6 +1426,7 @@ struct UninstallSettingsView: View {
         case .pending: Image(systemName: "circle").foregroundStyle(.tertiary)
         case .running: ProgressView().controlSize(.small)
         case .done:    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case .skipped: Image(systemName: "minus.circle").foregroundStyle(.secondary)
         case .failed:  Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
         }
     }
@@ -1430,6 +1436,29 @@ struct UninstallSettingsView: View {
             Label("Uninstall stopped — Battery is still installed", systemImage: "exclamationmark.octagon.fill")
                 .foregroundStyle(.orange).font(.callout.weight(.semibold))
             Text(reason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            // Wave D fix round 1 (review I-1): every stop says "then try again" — this is that click. It starts the
+            // same ordered run from the top (the user confirmed it once already).
+            if coordinator.canTryAgain {
+                Button {
+                    coordinator.tryAgain()
+                    Task { await coordinator.run() }
+                } label: {
+                    Text("Try again").foregroundStyle(DSColor.accent).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+            }
+            // Wave D, R-a: the safe stop stays the default; going on without the helper is a second, explicit click.
+            if coordinator.canUninstallAnyway {
+                Button(role: .destructive) { Task { await coordinator.runAnyway() } } label: {
+                    Text(UninstallCoordinator.uninstallAnywayTitle).foregroundStyle(DSColor.critical)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+                Text(UninstallCoordinator.uninstallAnywayCaption)
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -1437,6 +1466,14 @@ struct UninstallSettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Ready to remove Battery", systemImage: "checkmark.seal.fill")
                 .foregroundStyle(.green).font(.callout.weight(.semibold))
+            if !coordinator.notRestored.isEmpty {
+                // Wave D, R-a: what the "Uninstall anyway" route could not restore, in plain words.
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Battery couldn’t restore:").font(.subheadline)
+                    ForEach(coordinator.notRestored, id: \.self) { Text("•  \($0)") }
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Text("A few things are yours to finish by hand:").font(.subheadline)
             VStack(alignment: .leading, spacing: 8) {
                 // Item 1 is FIRST because it is the only residue that is both materially altering and

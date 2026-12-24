@@ -126,7 +126,7 @@ final class NowNotesTests: XCTestCase {
             }
         }
         for t in ["Limit set to 80%", "Limit set to 100%"] { out.append(NowNote(kind: .lastCommand, text: t)) }
-        for t in ["Resume charging first", "Top Up needs a known limit — open and let it read first",
+        for t in ["Resume charging first", "Top Up needs to read your limit first — try again in a moment.",
                   "Top Up couldn't start", "Top Up ended — the limit was changed.",
                   "Top Up timed out — restoring your limit.", "Top Up ended — unplugged. Limit restored.",
                   "Top Up cancelled. Limit restored.", "Top Up: limit restored to 80%",

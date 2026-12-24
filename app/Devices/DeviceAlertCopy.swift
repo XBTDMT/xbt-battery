@@ -68,8 +68,11 @@ enum DeviceAlertCopy {
         case .caseBattery:
             return "\(r.percent)% — charge the case \(when)"
         case .buds:
+            // Wave D (ruled by the owner 2026-12-24): "it" for the one bud named, "them" only for both — the rules name
+            // no bud when both are low (`DeviceAlertRules.namingBothBudsWhenLow`).
             let who = r.budLabel.map { "\($0) bud is" } ?? "Buds are"
-            return "\(who) \(veryLow ? "very low" : "low") — put them in the case"
+            let them = r.budLabel == nil ? "them" : "it"
+            return "\(who) \(veryLow ? "very low" : "low") — put \(them) in the case"
         }
     }
 

@@ -545,7 +545,7 @@ struct SettingsView: View {
                 .font(.caption2).foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)
         } else if sleepWake.lastApplyStatus == .unreachable {
-            Text("Energy helper unavailable. Approve it in System Settings to set a schedule.")
+            Text(EnergyModeController.helperOffMessage)
                 .font(.caption2).foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)
         } else if sleepWake.lastApplyStatus == .appliedUnverified {
@@ -754,7 +754,7 @@ struct SettingsView: View {
                 .font(.caption2).foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)
         } else if wakeBehavior.lastApplyStatus == .unreachable {
-            Text("Energy helper unavailable. Approve it in System Settings to change these.")
+            Text(EnergyModeController.helperOffMessage)
                 .font(.caption2).foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)
         } else if wakeBehavior.lastApplyStatus == .appliedUnverified {

@@ -106,7 +106,7 @@ final class EnergyModeIntentSurfaceTests: XCTestCase {
         XCTAssertEqual(r, .powerSourceUnread)
         XCTAssertEqual(setter.calls, 0, "no set on a guessed profile")
         XCTAssertEqual(String(localized: EnergyModeIntentError.powerSourceUnread.localizedStringResource),
-                       "Battery couldn't read the power source — try again in a moment.")   // DRAFT copy
+                       "Battery couldn't read the power source — try again in a moment.")
     }
 
     func testSetterReceivesTheRequestedMode() async {

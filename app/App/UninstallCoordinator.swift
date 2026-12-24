@@ -7,7 +7,9 @@ import Foundation
 // The order is a safety invariant: never tear down around an unrestored limit (RISK-1), and the two
 // helper-driven restores (energy, schedule) need the daemon ALIVE, so they MUST precede any
 // unregister. Any failure in the three restores ABORTS the remainder — the app stays fully installed
-// and says why. The teardown steps (4–6) are best-effort: each records its own status but never aborts
+// and says why. One explicit exception (QA round 1, wave D, R-a): when the helper preflight stopped the run
+// before anything changed, a second click ("Uninstall anyway") restores the limit, skips the two helper
+// steps and tears down, listing what it left as it is. The teardown steps (4–6) are best-effort: each records its own status but never aborts
 // the ones after it (by the time they run the machine is already in a safe, restored state).
 //
 // SCOPE, stated honestly: every guarantee above holds ONLY on the Settings → Uninstall path. Drag the
@@ -87,7 +89,14 @@ import Foundation
 @MainActor
 final class UninstallCoordinator: ObservableObject {
 
-    enum StepStatus: Equatable { case pending, running, done, failed(String) }
+    /// `.skipped` (QA round 1, wave D, R-b): the step had nothing to do (the limit step when the app never set a
+    /// limit) or could not run on the "Uninstall anyway" route — shown with its own mark and the word, never ✓.
+    enum StepStatus: Equatable {
+        case pending, running, done, skipped, failed(String)
+
+        /// The word the panel prints beside a step's title; nil where the mark says it all.
+        var word: String? { self == .skipped ? "skipped" : nil }
+    }
 
     struct Step: Identifiable, Equatable {
         let id: Int            // 1-based step number
@@ -135,6 +144,18 @@ final class UninstallCoordinator: ObservableObject {
 
     @Published private(set) var steps: [Step]
     @Published private(set) var terminal: Terminal = .notStarted
+    /// What the run could NOT restore, in plain words, for the completed panel (QA round 1, wave D, R-a). Empty on
+    /// the normal route, which restores everything or stops.
+    @Published private(set) var notRestored: [String] = []
+
+    // QA round 1, wave D, R-a (ruled by the owner 2026-12-24, "Take all recommendations"): the explicit second click
+    // after the helper preflight stopped the run.
+    static let uninstallAnywayTitle = "Uninstall anyway"
+    // Fix round 1 (review M-2): the caption claims a Set only "if Battery changed it" (the limit step may skip), and
+    // the Energy Mode line does not suppose the user was the one who changed it (the app's auto mode can be).
+    static let uninstallAnywayCaption = "Removes Battery without its energy helper. The charge limit still goes back to 100% if Battery changed it, but Energy Mode and the sleep/wake schedule stay as they are now."
+    static let energyNotRestored = "Energy Mode is left as it is — set it in System Settings → Battery if you want it changed."
+    static let scheduleNotRestored = "The sleep/wake schedule was left as it is. Item 1 below shows how to check for it and clear it."
 
     private let automation: any AutomationQuiescing
     private let limit: any LimitRestoring
@@ -164,9 +185,7 @@ final class UninstallCoordinator: ObservableObject {
         self.legacyDaemon = legacyDaemon
         self.loginItem = loginItem
         self.residue = residue
-        self.steps = Self.stepTitles.enumerated().map {
-            Step(id: $0.offset + 1, title: $0.element, status: .pending)
-        }
+        self.steps = Self.freshSteps()
     }
 
     private func set(_ step: Int, _ status: StepStatus) { steps[step - 1].status = status }
@@ -188,7 +207,7 @@ final class UninstallCoordinator: ObservableObject {
         terminal = .aborted(step: 1, reason: reason)
     }
 
-    // QA round 1, U2 — DRAFT copy for the owner (not yet ruled).
+    // QA round 1, U2 — copy ruled by the owner 2026-12-24 ("Take all recommendations").
     static let helperNotEnabledReason = "Battery’s energy helper isn’t turned on, so Energy Mode and the sleep/wake schedule can’t be restored. Nothing was changed. Allow Battery in System Settings → General → Login Items & Extensions, then try again."
     static let helperNotAnsweringReason = "Battery’s energy helper isn’t answering, so Energy Mode and the sleep/wake schedule can’t be restored. Nothing was changed. Quit and reopen Battery, then try again."
 
@@ -201,8 +220,34 @@ final class UninstallCoordinator: ObservableObject {
         return nil
     }
 
+    /// True after the helper preflight stopped the run (nothing was changed): the panel then offers
+    /// `runAnyway()` as an explicit second click. Any other stop — a restore that failed — offers nothing.
+    var canUninstallAnyway: Bool {
+        guard case .aborted(step: 2, let reason) = terminal else { return false }
+        return reason == Self.helperNotEnabledReason || reason == Self.helperNotAnsweringReason
+    }
+
+    /// Fix round 1 (review I-1): every stop says "then try again", and nothing was torn down — the panel offers
+    /// "Try again", which puts the flow back to its start so `run()` works again. A finished run is never reset.
+    var canTryAgain: Bool {
+        if case .aborted = terminal { return true }
+        return false
+    }
+
+    /// Back to the start after a stop (see `canTryAgain`); a no-op otherwise.
+    func tryAgain() {
+        guard canTryAgain else { return }
+        steps = Self.freshSteps()
+        notRestored = []
+        terminal = .notStarted
+    }
+
+    private static func freshSteps() -> [Step] {
+        stepTitles.enumerated().map { Step(id: $0.offset + 1, title: $0.element, status: .pending) }
+    }
+
     /// Execute the strict-order teardown. Idempotent: a second call after it has started/finished is a
-    /// no-op (we never re-run a teardown).
+    /// no-op (we never re-run a teardown); after a stop, `tryAgain()` first.
     func run() async {
         guard terminal == .notStarted else { return }
         terminal = .running
@@ -219,20 +264,12 @@ final class UninstallCoordinator: ObservableObject {
             terminal = .aborted(step: 2, reason: reason)
             return
         }
+        await fullRoute()
+    }
 
-        // 1. RESTORE CHARGE LIMIT → 100% as .user. Success family = didWrite (verified OR as-set);
-        //    .busy → wait for the in-flight command to clear, retry ONCE; anything else → ABORT (RISK-1:
-        //    never tear down around an unrestored limit). Skipped (shown done — the step model has no
-        //    "skipped") only when the app never set a limit and setup is known not to be in place (U3).
-        set(1, .running)
-        let restoreSkipped = limit.restoreIsUnneeded()
-        if !restoreSkipped {
-            guard await restoreLimit() else {
-                abortOnLimit()
-                return
-            }
-        }
-        set(1, .done)
+    /// Steps 1–6 with the helper known to answer (after the preflight).
+    private func fullRoute() async {
+        guard let restoreSkipped = await limitStep() else { return }
 
         // 2. RESTORE ENERGY MODE → Automatic. Needs the daemon ALIVE, so it precedes any unregister.
         set(2, .running)
@@ -256,15 +293,68 @@ final class UninstallCoordinator: ObservableObject {
         }
         set(3, .done)
 
-        // A manual Set, Pause, App Intent or outside shortcut may have lowered the limit during steps
-        // 1–3. Read it again and restore once more before anything is torn down. Not a visible step.
-        // Step 1's answer is kept (the setup state is not judged twice in one run); only custody is
-        // checked again, so a Set that landed during steps 1–3 brings the re-read back.
-        if !(restoreSkipped && limit.custodyStillAbsent()), await limit.currentLimit() != 100, await !restoreLimit() {
-            abortOnLimit()
+        guard await limitReRead(restoreSkipped: restoreSkipped) else { return }
+        teardown()
+    }
+
+    /// QA round 1, wave D, R-a: the "Uninstall anyway" route, run only on an explicit second click after the helper
+    /// preflight stopped `run()`. Fix round 1 (review I-1): it asks the helper again first — approved or answering
+    /// since the stop, it takes the full route and restores everything. Still off, it does every step that does not
+    /// need the helper — the limit (RISK-1 still holds: a limit that will not restore stops it, the app stays
+    /// installed), then the teardown — and marks steps 2 and 3 skipped, listing in `notRestored` what was left.
+    func runAnyway() async {
+        guard canUninstallAnyway else { return }
+        terminal = .running
+        steps = Self.freshSteps()
+        notRestored = []
+        await automation.quiesce()
+
+        if await helperPreflightProblem() == nil {
+            await fullRoute()
             return
         }
+        guard let restoreSkipped = await limitStep() else { return }
+        set(2, .skipped)
+        set(3, .skipped)
+        guard await limitReRead(restoreSkipped: restoreSkipped) else { return }
+        notRestored = [Self.energyNotRestored, Self.scheduleNotRestored]
+        teardown()
+    }
 
+    /// 1. RESTORE CHARGE LIMIT → 100% as .user. Success family = didWrite (verified OR as-set); .busy → wait for the
+    /// in-flight command to clear, retry ONCE; anything else → ABORT (RISK-1: never tear down around an unrestored
+    /// limit) and return nil. Skipped (`.skipped`, wave D R-b) only when the app never set a limit and setup is known
+    /// not to be in place (U3); the returned Bool is that answer.
+    private func limitStep() async -> Bool? {
+        set(1, .running)
+        let restoreSkipped = limit.restoreIsUnneeded()
+        if !restoreSkipped {
+            guard await restoreLimit() else {
+                abortOnLimit()
+                return nil
+            }
+        }
+        set(1, restoreSkipped ? .skipped : .done)
+        return restoreSkipped
+    }
+
+    /// A manual Set, Pause, App Intent or outside shortcut may have lowered the limit since step 1. Read it again
+    /// and restore once more before anything is torn down. Not a visible step. Step 1's answer is kept (the setup
+    /// state is not judged twice in one run); only custody is checked again, so a Set that landed since brings the
+    /// re-read back. False = aborted.
+    private func limitReRead(restoreSkipped: Bool) async -> Bool {
+        guard !(restoreSkipped && limit.custodyStillAbsent()), await limit.currentLimit() != 100 else { return true }
+        guard await restoreLimit() else {
+            abortOnLimit()
+            return false
+        }
+        // Fix round 1 (review M-1): a step 1 that skipped is not "skipped" once this Set ran.
+        set(1, .done)
+        return true
+    }
+
+    /// Steps 4–6 and the terminal panel: best-effort, each records its own status, none aborts the next.
+    private func teardown() {
         // 4. DAEMON UNREGISTER — primary, then a BEST-EFFORT legacy unregister whose errors are ignored
         //    (a stale/absent legacy registration is expected). A primary failure is recorded but does
         //    NOT abort: the restores in steps 1–3 already succeeded, so the machine is in a restored
@@ -297,8 +387,9 @@ final class UninstallCoordinator: ObservableObject {
         residue.removeAppResidue()
         set(6, .done)
 
-        // 7. TERMINAL PANEL — reached whenever the three restores succeeded (steps 4–6 may still carry
-        //    a per-step failure, surfaced in the panel).
+        // 7. TERMINAL PANEL — reached whenever the three restores succeeded, or on the "Uninstall anyway" route
+        //    once the limit did (steps 2–3 skipped, `notRestored` lists them). Steps 4–6 may still carry a
+        //    per-step failure, surfaced in the panel.
         terminal = .completed
     }
 }

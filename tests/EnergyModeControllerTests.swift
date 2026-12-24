@@ -66,7 +66,9 @@ final class EnergyModeControllerTests: XCTestCase {
         c.setMode(1, source: 0)
         XCTAssertEqual(setter.callCount, 1)
         XCTAssertNotNil(c.lastError, "an unreachable helper MUST surface an honest error (no silent no-op)")
-        XCTAssertTrue(c.lastError?.localizedCaseInsensitiveContains("unavailable") ?? false)
+        XCTAssertEqual(c.lastError, "Energy helper is off — approve it in System Settings.",
+                       "wave D: the one helper-off wording (ruled by the owner 2026-12-24)")
+        XCTAssertEqual(EnergyModeController.helperOffMessage, c.lastError)
         XCTAssertEqual(c.lastReadback, "—")
         XCTAssertFalse(c.isBusy)
     }

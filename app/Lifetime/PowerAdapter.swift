@@ -78,7 +78,7 @@ struct PowerAdapter: Equatable {
             return .connected(parse(d, watts: watts))
         }
         guard let props = properties else {
-            return .unavailable("the battery node's properties could not be read")
+            return .unavailable(Reason.propertiesUnread)
         }
 
         // The three rungs, newest relocation LAST. `packPropertiesKey` is the synthetic key the live
@@ -98,12 +98,12 @@ struct PowerAdapter: Equatable {
         case .some(false):
             return .noAdapter
         case .some(true):
-            return .unavailable("power is connected but this macOS publishes no adapter wattage at any layout this app knows")
+            return .unavailable(Reason.noWattageWhilePlugged)
         case .none:
             // The witness itself resolved nowhere. `ExternalConnected` has been top-level on every macOS
             // to date, so its absence is drift in its own right — and guessing "unplugged" here would be
             // the exact fabrication this whole change exists to stop.
-            return .unavailable("neither the adapter wattage nor the external-power flag resolved at any layout this app knows")
+            return .unavailable(Reason.nothingResolved)
         }
     }
 
@@ -113,6 +113,27 @@ struct PowerAdapter: Equatable {
         guard let raw = props["ExternalConnected"] else { return nil }
         if let n = raw as? NSNumber { return n.boolValue }
         return raw as? Bool
+    }
+
+    /// The technical reasons `resolve` and the live reader record (logged, never shown), and the plain words the
+    /// page shows for each (QA round 1, wave D — section 2 of knowledge/35-qa-visual-options.html, "My draft").
+    enum Reason {
+        static let propertiesUnread = "the battery node's properties could not be read"
+        static let propertiesNotCopied = "AppleSmartBattery properties could not be copied"
+        static let noWattageWhilePlugged = "power is connected but this macOS publishes no adapter wattage at any layout this app knows"
+        static let nothingResolved = "neither the adapter wattage nor the external-power flag resolved at any layout this app knows"
+
+        static let shownBatteryDetails = "Couldn't read the battery's details."
+        static let shownNoWatts = "Plugged in, but this macOS doesn't report the adapter's watts."
+        static let shownAdapter = "Couldn't read the power adapter."
+
+        static func plainWords(_ technical: String) -> String {
+            switch technical {
+            case propertiesUnread, propertiesNotCopied: return shownBatteryDetails
+            case noWattageWhilePlugged:                 return shownNoWatts
+            default:                                    return shownAdapter
+            }
+        }
     }
 
     /// The synthetic key the live readers fold the `AppleSmartBatteryPack` child's properties in under —
@@ -181,6 +202,14 @@ enum PowerAdapterReadState: Equatable {
     /// to survive — the value is still convenient, it just is no longer the whole answer).
     var adapter: PowerAdapter? { if case .connected(let a) = self { return a } else { return nil } }
 
+    /// QA round 1, wave D (ruled by the owner 2026-12-24, "Take all recommendations"): the sentence the Devices page
+    /// SHOWS for a failed read. The technical reason stays in the state (and in the reader's log line); the page
+    /// shows plain words. An unknown reason reads as the general "Couldn't read the power adapter."
+    var shownReason: String? {
+        guard case .unavailable(let why) = self else { return nil }
+        return PowerAdapter.Reason.plainWords(why)
+    }
+
     /// The cue the Power card shows. nil in BOTH healthy states: an unplugged Mac is not a problem to
     /// report, and neither is a working adapter. Only a failed read gets a sentence.
     var note: String? {
@@ -220,7 +249,7 @@ final class LivePowerAdapterReader: PowerAdapterReading {
         var propsRef: Unmanaged<CFMutableDictionary>?
         guard IORegistryEntryCreateCFProperties(service, &propsRef, kCFAllocatorDefault, 0) == KERN_SUCCESS,
               var props = propsRef?.takeRetainedValue() as? [String: Any] else {
-            return Self.publicRungOr("AppleSmartBattery properties could not be copied")
+            return Self.publicRungOr(PowerAdapter.Reason.propertiesNotCopied)
         }
         // 03-REF rule 1: walk the pack child and fold it in under the parser's synthetic key, so the
         // ladder's third rung is reachable and the whole read is still ONE registry visit.
@@ -252,6 +281,7 @@ final class LivePowerAdapterReader: PowerAdapterReading {
     private static func publicRungOr(_ reason: String) -> PowerAdapterReadState {
         let state = PowerAdapter.resolve(properties: nil, publicDetails: publicAdapterDetails())
         if case .connected = state { return state }
+        log.warning("AppleSmartBattery adapter read degraded: \(reason, privacy: .public)")
         return .unavailable(reason)
     }
 

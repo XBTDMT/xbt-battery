@@ -328,7 +328,8 @@ final class TopUpControllerTests: XCTestCase {
             let p = await engine.pause()
             XCTAssertEqual(p, .busy)
             XCTAssertFalse(engine.isPaused)
-            XCTAssertEqual(engine.engineNote, ChargeStatusStrings.pauseRefusedDuringTopUp)
+            XCTAssertEqual(engine.engineNote, ChargeStatusStrings.pauseRefusedDuringTopUpNoCancel,
+                           "wave D, R-c: no Cancel is offered before the launch read, so no \"or cancel it\"")
             XCTAssertEqual(mock.invocationNames, ["Battery Limit Get"], "no pause Set ran")
             mock.script([getOutcome(readBack)])
             await c.resumeOnLaunch()
@@ -606,6 +607,52 @@ final class TopUpControllerTests: XCTestCase {
         XCTAssertEqual(engine.limit, .known(85))
     }
 
+    // MARK: - QA round 1, wave D (R-c): the idle suspended refusal never overwrites the give-up note
+
+    func testASuspendedTopUpTapKeepsTheGiveUpNote() async {
+        let (c, _, mock, reading, _, _) = await make(baseline: 80, soc: 90)
+        mock.script([setOutcome(), getOutcome(100), getOutcome(100),
+                     setOutcome(), getOutcome(90), setOutcome(), getOutcome(90)])
+        await c.topUp()
+        reading.soc = 100
+        await c.evaluate()
+        XCTAssertEqual(c.note, manualNote, "precondition: gave up")
+        c.suspendAutomation()
+        let outcome = await c.topUp()
+        XCTAssertEqual(outcome, .couldNotStart, "still refused")
+        XCTAssertEqual(c.note, manualNote, "the note that asks the user to set the limit stays")
+        c.resumeAutomation()
+        XCTAssertEqual(c.note, manualNote, "and an aborted uninstall does not clear it")
+    }
+
+    func testASuspendedTopUpTapStillReplacesAnyOtherNote() async {
+        let (c, _, mock, reading, _, _) = await make(baseline: 80, soc: 90)
+        mock.script([setOutcome(), getOutcome(100), getOutcome(100), setOutcome(), getOutcome(80)])
+        await c.topUp()
+        reading.soc = 100
+        await c.evaluate()
+        XCTAssertEqual(c.note, "Top Up: limit restored to 80%")
+        c.suspendAutomation()
+        _ = await c.topUp()
+        XCTAssertEqual(c.note, "Top Up is off — Battery is being uninstalled.")
+    }
+
+    // MARK: - QA round 1, wave D (R-c): the engine's refusal names Cancel only while Cancel is offered
+
+    func testTheEngineRefusalNamesCancelOnlyWhileClimbing() async {
+        let (c, engine, mock, _, _, _) = await make(baseline: 80, soc: 90)
+        mock.script([setOutcome(), getOutcome(100)])
+        await c.topUp()
+        XCTAssertTrue(c.canCancel)
+        _ = await engine.pause()
+        XCTAssertEqual(engine.engineNote, "Pause is off during a Top Up — wait for it to finish, or cancel it.")
+        // The launch window (a saved record, no climb yet) offers no Cancel.
+        let (relaunched, engine2, _, _, _, _) = await make(baseline: 100, soc: 95, store: savedRecord())
+        XCTAssertFalse(relaunched.canCancel)
+        _ = await engine2.pause()
+        XCTAssertEqual(engine2.engineNote, "Pause is off during a Top Up — wait for it to finish.")
+    }
+
     func testRevertPendingKeepsPauseRefused() async {
         let (_, engine, _, _, _) = await makeRevertPending()
         XCTAssertTrue(engine.topUpInProgress)
@@ -824,7 +871,7 @@ final class TopUpControllerTests: XCTestCase {
         let calls = mock.invocationNames.count
         let outcome = await c.topUp()
         XCTAssertEqual(outcome, .couldNotStart)
-        XCTAssertEqual(c.note, "Top Up is off — Battery is being uninstalled.")   // DRAFT copy
+        XCTAssertEqual(c.note, "Top Up is off — Battery is being uninstalled.")
         XCTAssertEqual(c.phase, .idle)
         XCTAssertEqual(mock.invocationNames.count, calls, "no Set 100 that nothing would revert")
         XCTAssertEqual(engine.limit, .known(80))
@@ -1062,5 +1109,33 @@ final class TopUpControllerTests: XCTestCase {
         XCTAssertNotNil(c.lastRestoreGiveUp)
         XCTAssertEqual(engine.limit, .known(85))
         XCTAssertNil(completionNotice(engine, reading))
+    }
+
+    // Wave D fix round 1 (review M-8): a standing refusal is re-worded when Cancel comes and when it goes.
+    func testAStandingRefusalGainsOrCancelItWhenTheClimbStarts() async {
+        let (c, engine, mock, _, _, _) = await make(baseline: 100, soc: 95, store: savedRecord())
+        _ = await engine.pause()
+        XCTAssertEqual(engine.engineNote, ChargeStatusStrings.pauseRefusedDuringTopUpNoCancel, "launch window: no Cancel")
+        mock.script([getOutcome(100)])
+        await c.resumeOnLaunch()
+        XCTAssertTrue(c.canCancel)
+        XCTAssertEqual(engine.engineNote, ChargeStatusStrings.pauseRefusedDuringTopUp,
+                       "the same note, now naming the Cancel the climb offers")
+    }
+
+    func testARefusalWhileTheLimitIsSetBackDoesNotOfferCancel() async {
+        let (c, engine, mock, reading, _, _) = await make(baseline: 80, soc: 90)
+        mock.script([setOutcome(), getOutcome(100)])
+        await c.topUp()
+        _ = await engine.pause()
+        XCTAssertEqual(engine.engineNote, ChargeStatusStrings.pauseRefusedDuringTopUp)
+        mock.script([getOutcome(100), .init(.missingShortcut)])
+        reading.soc = 100
+        await c.evaluate()
+        XCTAssertEqual(c.phase, .revertPending)
+        XCTAssertFalse(c.canCancel)
+        _ = await engine.pause()
+        XCTAssertEqual(engine.engineNote, ChargeStatusStrings.pauseRefusedDuringTopUpNoCancel,
+                       "Cancel is gone while the limit is set back, so the refusal no longer offers it")
     }
 }

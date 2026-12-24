@@ -152,11 +152,11 @@ final class TopUpController: ObservableObject {
     /// In memory only: nil after a relaunch, so the first retry then does not wait.
     private var lastRevertAttemptAt: Date?
 
-    /// QA round 1, T1 — DRAFT copy for the owner. After a completed uninstall the app may still be
+    /// QA round 1, T1 — copy ruled by the owner 2026-12-24. After a completed uninstall the app may still be
     /// running with the automation suspended; a Top Up then would set 100 that nothing reverts.
     /// Also the App Intent's text for that refusal.
     nonisolated static let suspendedRefusalNote = "Top Up is off — Battery is being uninstalled."
-    /// QA round 1, F3 — DRAFT copy for the owner.
+    /// QA round 1, F3 — copy ruled by the owner 2026-12-24.
     private static let suspendedCancelNote = "Top Up can't be cancelled while Battery is being uninstalled."
 
     private static func revertRetryNote(_ captured: Int) -> String {
@@ -222,7 +222,12 @@ final class TopUpController: ObservableObject {
         guard !engine.topUpInProgress else { return .alreadyInProgress }
         // QA round 1, T1: suspended by an uninstall — no restore would ever run, so never raise to 100.
         // After the guards above, so an owed restore's note is never overwritten.
-        guard !automationSuspended else { note = Self.suspendedRefusalNote; return .couldNotStart }
+        // Wave D (R-c): never over the give-up note — it asks the user to set the limit, and the refusal would
+        // hide that (and `resumeAutomation` would then clear the refusal, leaving nothing).
+        guard !automationSuspended else {
+            if !showsGiveUpNote { note = Self.suspendedRefusalNote }
+            return .couldNotStart
+        }
         guard !engine.isPaused else { note = ChargeStatusStrings.topUpRefusedWhilePaused; return .refusedPaused }   // contradictory intents refused
         // A record still saved here was never resolved. While the limit reads 100 (the old Top Up's) or is
         // unknown, the record's baseline is the user's limit and is kept. Any other value was set since,
@@ -230,7 +235,7 @@ final class TopUpController: ObservableObject {
         let known: Int? = if case .known(let v) = engine.limit { v } else { nil }
         let reused: Int? = known == nil || known == 100 ? store.loadDetailed().state?.capturedLimit : nil
         guard let captured = reused ?? known else {
-            note = "Top Up needs a known limit — open and let it read first"
+            note = "Top Up needs to read your limit first — try again in a moment."
             return .notReady
         }
         // Redman sweep item 5: a new Top Up is the one moment an unreadable old record may be replaced —
@@ -455,7 +460,7 @@ final class TopUpController: ObservableObject {
     /// session, so Pause is not held. The record stays for the next launch.
     func abandonLaunchResume() { syncEngineFlag() }
 
-    private func syncEngineFlag() { engine.noteTopUp(inProgress: phase != .idle) }
+    private func syncEngineFlag() { engine.noteTopUp(inProgress: phase != .idle, canCancel: canCancel) }
 
     // MARK: - revert (pre-verified — the pre-Resume pattern)
 
@@ -525,8 +530,14 @@ final class TopUpController: ObservableObject {
         note = Self.revertRetryNote(captured)
     }
 
+    /// True while the note on show is the last give-up's (QA round 1, wave D, R-c).
+    private var showsGiveUpNote: Bool { note != nil && note == postedGiveUpNote }
+    private var postedGiveUpNote: String?
+
     private func giveUp(_ captured: Int) {
-        finish(note: "Top Up: couldn't set your limit back to \(captured)% — set it manually.")
+        let text = "Top Up: couldn't set your limit back to \(captured)% — set it manually."
+        finish(note: text)
+        postedGiveUpNote = text
         lastRestoreGiveUp = RestoreGiveUp(limit: captured, sequence: (lastRestoreGiveUp?.sequence ?? 0) + 1)
     }
 

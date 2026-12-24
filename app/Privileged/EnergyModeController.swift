@@ -26,6 +26,9 @@ public protocol EnergyModeSetter: AnyObject {
 
 @MainActor
 public final class EnergyModeController: ObservableObject {
+    /// QA round 1, wave D (ruled by the owner 2026-12-24): the ONE wording for "the energy helper can't be reached",
+    /// everywhere it is said (this controller, the sleep & wake and wake-behaviour status lines, the intent).
+    nonisolated static let helperOffMessage = "Energy helper is off — approve it in System Settings."
 
     /// The helper's read-back `powermode` after the last successful set (the honest resulting value).
     @Published public private(set) var lastReadback: String = "—"
@@ -172,7 +175,7 @@ public final class EnergyModeController: ObservableObject {
             onSetSucceeded?()          // trigger the 1.8 re-read (honest resulting value)
         case .failure(.unreachable):
             isHelperUnreachable = true
-            lastError = "Energy helper unavailable — approve it in System Settings → Login Items & Extensions."
+            lastError = Self.helperOffMessage
         case .failure(.helperError(let token)):
             isHelperUnreachable = false
             lastError = "Energy mode change was rejected by the helper (\(token))."

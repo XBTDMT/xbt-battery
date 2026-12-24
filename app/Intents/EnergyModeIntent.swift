@@ -57,13 +57,13 @@ enum EnergyModeIntentError: Swift.Error, CustomLocalizedStringResourceConvertibl
     var localizedStringResource: LocalizedStringResource {
         switch self {
         case .helperUnreachable:
-            return "Energy helper unavailable — approve it in System Settings → Login Items & Extensions, then try again."
+            return LocalizedStringResource(stringLiteral: EnergyModeController.helperOffMessage)
         case .busy:
             return "Another energy-mode change is in progress. Try again in a moment."
         case .rejected(let label):
             return "This Mac couldn't switch to \(label)."
         case .powerSourceUnread:
-            // DRAFT copy for the owner.
+            // QA round 1, C6 — copy ruled by the owner 2026-12-24.
             return "Battery couldn't read the power source — try again in a moment."
         case .invalidRequest:
             return "That request wasn't valid."

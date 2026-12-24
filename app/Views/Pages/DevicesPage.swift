@@ -137,7 +137,14 @@ struct DevicesPage: View {
     private var rowSet: DevicesPageModel.RowSet {
         DevicesPageModel.rows(allDevices, cap: DevicesPageModel.rowCap(notes: noteCount, powered: portSource.display,
                                                                        deviceCount: allDevices.count,
-                                                                       foldedNotesLine: notesFolded))
+                                                                       foldedNotesLine: notesFolded),
+                              warnLevel: deviceWarnLevel)
+    }
+
+    /// The user's "Devices warn at" (wave D, pick 4A: low devices first). The render harness (a pinned clock) reads
+    /// none, so its pages never depend on the machine's own preferences.
+    private var deviceWarnLevel: Int? {
+        fixtureNow == nil ? NotificationPreferencesStore().deviceLowThreshold : nil
     }
 
     /// Q2 A: the adapter block folds into its title line on a crowded page, before the wireless list gives up rows.
@@ -169,8 +176,10 @@ struct DevicesPage: View {
                     emptyLine("No devices reporting", color: DSSurface.text2)
                 case .unavailable:
                     if set.rows.isEmpty { emptyLine("No devices reporting", color: DSSurface.text2) }
-                    if !notesFolded, let note = deviceSource.readState.note {
+                    // Wave D fix round 1: the plain sentence, as on the folded line; the reason is the hover's.
+                    if !notesFolded, let note = DevicesPageModel.cardNote(deviceSource.readState) {
                         Text(note)
+                            .help(DevicesPageModel.cardNoteDetail(deviceSource.readState) ?? "")
                             .font(.system(size: 10.5)).foregroundStyle(DSColor.attention)
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
@@ -277,6 +286,7 @@ struct DevicesPage: View {
             ForEach(Array(notes.all.enumerated()), id: \.offset) { i, note in
                 Text(note.text).font(.system(size: 10.5)).foregroundStyle(wirelessNoteTint(note))
                     .fixedSize(horizontal: false, vertical: true)
+                    .help(note.kind == .deviceRead ? (DevicesPageModel.cardNoteDetail(deviceSource.readState) ?? "") : "")
                     .padding(.leading, i == 0 ? 6 : 0)
                     .overlay(alignment: .leading) {
                         if i == 0 { Rectangle().fill(wirelessNoteTint(note).opacity(0.6)).frame(width: 2) }
@@ -324,7 +334,7 @@ struct DevicesPage: View {
         .accessibilityHint("Shows the adapter details")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { adapterCardPinned.toggle() }
-        if case .unavailable(let why) = powerAdapter.readState { adapterWarning(why) }
+        if let shown = powerAdapter.readState.shownReason { adapterWarning(shown) }
     }
 
     /// The mock's `.kv` grid: Now / Last / Fit. `.noAdapter` is not a problem and reads faint; only a
@@ -332,7 +342,7 @@ struct DevicesPage: View {
     @ViewBuilder private var adapterGrid: some View {
         DSKVGrid(rows: [nowRow, lastRow, .init(key: "Fit", value: Text(DevicesPageModel.fitText(drainedWh: drainedWh)))],
                  rowSpacing: 7)
-        if case .unavailable(let why) = powerAdapter.readState { adapterWarning(why).padding(.top, 2) }
+        if let shown = powerAdapter.readState.shownReason { adapterWarning(shown).padding(.top, 2) }
     }
 
     private func adapterWarning(_ why: String) -> some View {

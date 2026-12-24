@@ -272,11 +272,12 @@ final class QuickActionsMenuTests: XCTestCase {
     // MARK: - QA round 2, C2: the Pause hint names Cancel only when there is one
 
     func testThePauseHintNamesCancelOnlyWhenCancelExists() {
+        // Wave D (ruled by the owner 2026-12-24): "Pause is off during a Top Up — …".
         XCTAssertEqual(ChargeStatusStrings.pauseBlockedByTopUpHint(canCancel: true),
-                       "Wait for the Top Up to finish, or cancel it")
+                       "Pause is off during a Top Up — wait for it to finish, or cancel it.")
         XCTAssertEqual(ChargeStatusStrings.pauseBlockedByTopUpHint(canCancel: false),
-                       "Wait for the Top Up to finish")   // DRAFT copy
+                       "Pause is off during a Top Up — wait for it to finish.")
         let noCancel = QuickActionsMenu.build(ready(topUpActive: true))
-        XCTAssertEqual(item(noCancel, .toggleCharging)?.toolTip, "Wait for the Top Up to finish")
+        XCTAssertEqual(item(noCancel, .toggleCharging)?.toolTip, "Pause is off during a Top Up — wait for it to finish.")
     }
 }

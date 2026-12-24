@@ -297,4 +297,26 @@ final class PowerAdapterTests: XCTestCase {
         XCTAssertNil(quiet.watts)
         XCTAssertNil(quiet.readState.note, "on battery the card stays silent")
     }
+
+    // MARK: - QA round 1, wave D: the page shows plain words, the state keeps the technical reason
+
+    func testTheShownReasonIsPlainWords() {
+        XCTAssertEqual(PowerAdapterReadState.unavailable(PowerAdapter.Reason.nothingResolved).shownReason,
+                       "Couldn't read the power adapter.")
+        XCTAssertEqual(PowerAdapterReadState.unavailable(PowerAdapter.Reason.noWattageWhilePlugged).shownReason,
+                       "Plugged in, but this macOS doesn't report the adapter's watts.")
+        XCTAssertEqual(PowerAdapterReadState.unavailable(PowerAdapter.Reason.propertiesUnread).shownReason,
+                       "Couldn't read the battery's details.")
+        XCTAssertEqual(PowerAdapterReadState.unavailable("no AppleSmartBattery service matched").shownReason,
+                       "Couldn't read the power adapter.", "an unlisted reason reads as the general sentence")
+        XCTAssertNil(PowerAdapterReadState.noAdapter.shownReason)
+        XCTAssertNil(PowerAdapterReadState.connected(PowerAdapter(watts: 65, voltage_mV: nil, current_mA: nil)).shownReason)
+    }
+
+    func testResolveStillRecordsTheTechnicalReason() {
+        XCTAssertEqual(PowerAdapter.resolve(properties: nil), .unavailable(PowerAdapter.Reason.propertiesUnread))
+        XCTAssertEqual(PowerAdapter.resolve(properties: ["ExternalConnected": true]),
+                       .unavailable(PowerAdapter.Reason.noWattageWhilePlugged))
+        XCTAssertEqual(PowerAdapter.resolve(properties: [:]), .unavailable(PowerAdapter.Reason.nothingResolved))
+    }
 }

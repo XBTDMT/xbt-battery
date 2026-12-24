@@ -92,14 +92,14 @@ final class DeviceAlertCopyTests: XCTestCase {
 
     func testBudsLowNamesTheBud() {
         assertPlan(.low(reading("AirPods Pro", .airpods, 18, part: .buds, budLabel: "Left")),
-                   title: "AirPods Pro battery low", body: "Left bud is low — put them in the case",
+                   title: "AirPods Pro battery low", body: "Left bud is low — put it in the case",
                    suffix: "buds.low", sound: true)
     }
 
     func testBudsVeryLowNamesTheBud() {
         assertPlan(.veryLow(reading("AirPods Pro", .airpods, 8, part: .buds, budLabel: "Right")),
                    title: "AirPods Pro battery very low",
-                   body: "Right bud is very low — put them in the case", suffix: "buds.verylow", sound: true)
+                   body: "Right bud is very low — put it in the case", suffix: "buds.verylow", sound: true)
     }
 
     func testBudsWithoutALabel() {

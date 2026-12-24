@@ -38,12 +38,12 @@ final class DevicesPageModelTests: XCTestCase {
 
     func testRowsKeepReaderOrderAndCapAtFive() {
         // R15: the mock lists devices in reader order (AirPods first) — no re-sort; five rows + "+N more".
-        let devs = (1...8).map { device("D\($0)", [comp(nil, 100 - $0 * 10)]) }   // 90 … 20
+        let devs = (1...8).map { device("D\($0)", [comp(nil, 100 - $0 * 9)]) }   // 91 … 28, none at a warn level
         let set = DevicesPageModel.rows(devs)
         XCTAssertEqual(DevicesPageModel.rowCap, 5)
         XCTAssertEqual(set.rows.count, 5)
         XCTAssertEqual(set.overflow, 3)
-        XCTAssertEqual(set.rows.map(\.percent), [90, 80, 70, 60, 50])
+        XCTAssertEqual(set.rows.map(\.percent), [91, 82, 73, 64, 55])
         XCTAssertEqual(set.rows.first?.name, "D1")
     }
 
@@ -54,6 +54,54 @@ final class DevicesPageModelTests: XCTestCase {
         let set = DevicesPageModel.rows(devs, cap: DevicesPageModel.rowCap(notes: 1))
         XCTAssertEqual(set.rows.count, 4)
         XCTAssertEqual(set.overflow, 2)
+    }
+
+    // QA round 1, wave D, pick 4A (ruled by the owner 2026-12-24): devices at or below their warn level come first
+
+    func testALowDeviceTheCapWouldHideIsListedFirst() {
+        let devs = [device("AirPods Pro", [comp("Left", 72), comp("Right", 64), comp("Case", 91)], cls: .airpods),
+                    device("Magic Keyboard", [comp(nil, 81)], cls: .keyboard),
+                    device("iPhone", [comp(nil, 92)], cls: .iphone),
+                    device("Watch", [comp(nil, 54)], cls: .applewatch),
+                    device("Trackpad", [comp(nil, 90)], cls: .trackpad),
+                    device("Magic Mouse", [comp(nil, 18)], cls: .mouse)]
+        XCTAssertEqual(DevicesPageModel.rows(devs, cap: 3).rows.map(\.name), ["Magic Mouse", "AirPods Pro", "Magic Keyboard"],
+                       "the low mouse was sixth; it is shown, and the rest keep their order")
+        XCTAssertEqual(DevicesPageModel.rows(devs, cap: 3).overflow, 3)
+    }
+
+    func testTheOrderIsUnchangedWhenNoDeviceIsLow() {
+        let devs = ["A", "B", "C", "D"].enumerated().map { device($0.element, [comp(nil, 90 - $0.offset)]) }
+        XCTAssertEqual(DevicesPageModel.rows(devs).rows.map(\.name), ["A", "B", "C", "D"])
+    }
+
+    func testTheWarnLevelIsTheUsersThenTheDevicesThenTwenty() {
+        let own = DeviceBatteryComponent(label: nil, percent: 30, charging: false, lowWarnLevel: 35)
+        let devs = [device("A", [comp(nil, 50)]), device("B", [own]), device("C", [comp(nil, 20)]), device("D", [comp(nil, 21)])]
+        XCTAssertEqual(DevicesPageModel.rows(devs).rows.map(\.name), ["B", "C", "A", "D"],
+                       "B at its own 35, C at the default 20 (at or below), D above it; low ones keep their order")
+        XCTAssertEqual(DevicesPageModel.rows(devs, warnLevel: 50).rows.map(\.name), ["A", "B", "C", "D"],
+                       "the user's level wins over the device's own")
+        XCTAssertEqual(DevicesPageModel.rows(devs, warnLevel: 10).rows.map(\.name), ["A", "B", "C", "D"])
+    }
+
+    func testALowCaseListsItsDeviceFirstAsItsAlertWould() {
+        // Wave D fix round 1: the alert rules' low test — the case alerts on its own, so it counts.
+        let devs = [device("A", [comp(nil, 60)]),
+                    device("Buds", [comp("Left", 70), comp("Right", 72), comp("Case", 15)], cls: .airpods)]
+        XCTAssertEqual(DevicesPageModel.rows(devs).rows.map(\.name), ["Buds", "A"])
+    }
+
+    func testAnUnreadZeroDoesNotMakeADeviceLow() {
+        let devs = [device("A", [comp(nil, 60)]), device("Z", [comp(nil, 0)])]
+        XCTAssertEqual(DevicesPageModel.rows(devs).rows.map(\.name), ["A", "Z"], "0 % is an unread part, as the alert rules treat it")
+    }
+
+    func testAVeryLowDeviceIsListedFirstWhateverItsOwnLevel() {
+        // Review M-9: a device whose own level is 5 still sends "very low" at 8 %, so it is not hidden.
+        let own5 = DeviceBatteryComponent(label: nil, percent: 8, charging: false, lowWarnLevel: 5)
+        let devs = [device("A", [comp(nil, 60)]), device("B", [comp(nil, 70)]), device("Mouse", [own5], cls: .mouse)]
+        XCTAssertEqual(DevicesPageModel.rows(devs, cap: 2).rows.map(\.name), ["Mouse", "A"])
     }
 
     func testRowFlagsLowUnderTwenty() {
@@ -238,7 +286,12 @@ final class DevicesPageModelTests: XCTestCase {
     private let phoneReason = "iPhone unavailable — MobileDevice framework not available on this macOS"
 
     func testOnlyAFailedReadPutsTheCardNoteOnThePage() {
-        XCTAssertEqual(DevicesPageModel.cardNote(.unavailable("the sky fell")), "Device batteries unavailable — the sky fell.")
+        // Wave D fix round 1 (review M-5 / coordinator item 5): the page prints the plain words wherever the note
+        // shows; the technical reason is the hover's and the log's.
+        XCTAssertEqual(DevicesPageModel.cardNote(.unavailable("the sky fell")), "Some device batteries couldn't be read")
+        XCTAssertEqual(DevicesPageModel.cardNoteDetail(.unavailable("the sky fell")), "Device batteries unavailable — the sky fell.")
+        XCTAssertNil(DevicesPageModel.cardNoteDetail(.devices))
+        XCTAssertNil(DevicesPageModel.cardNoteDetail(.noneConnected))
         XCTAssertNil(DevicesPageModel.cardNote(.devices))
         XCTAssertNil(DevicesPageModel.cardNote(.noneConnected), "the card says \"No devices reporting\" instead")
     }
@@ -270,9 +323,10 @@ final class DevicesPageModelTests: XCTestCase {
         let n = DevicesPageModel.wirelessNotes(cardNote: cardReason, phoneNote: phoneReason)!
         XCTAssertTrue(n.isFolded)
         XCTAssertEqual(n.lineCost, 0, "one short line (about 20 pt against a 37 pt row) costs no row")
-        XCTAssertEqual(n.restText, "Device batteries unavailable")
+        XCTAssertEqual(n.restText, "Some device batteries couldn't be read")
         XCTAssertEqual(n.moreLabel, "+1 more note ›")
-        XCTAssertEqual(n.restText + " " + n.moreLabel!, "Device batteries unavailable +1 more note ›", "the owner's example")
+        XCTAssertEqual(n.restText + " " + n.moreLabel!, "Some device batteries couldn't be read +1 more note ›",
+                       "wave D: the plain wording (ruled by the owner 2026-12-24)")
         XCTAssertEqual(n.cardTitle, "All 2 notes, most serious first")
     }
 
@@ -282,15 +336,15 @@ final class DevicesPageModelTests: XCTestCase {
         XCTAssertEqual(DevicesPageModel.WirelessNotes(all: [note, phone]).moreLabel, "+1 more note ›")
         XCTAssertEqual(DevicesPageModel.WirelessNotes(all: [note, phone, phone]).moreLabel, "+2 more notes ›")
         XCTAssertEqual(DevicesPageModel.WirelessNotes(all: [note, phone, phone]).accessibilityLabel,
-                       "Device batteries unavailable, and 2 more notes")
+                       "Some device batteries couldn't be read, and 2 more notes")
     }
 
     func testTheShortFormsNeverCutMidSentence() {
         func rest(_ kind: DevicesPageModel.WirelessNote.Kind, _ text: String) -> String {
             DevicesPageModel.restForm(DevicesPageModel.WirelessNote(kind: kind, text: text))
         }
-        XCTAssertEqual(rest(.deviceRead, cardReason), "Device batteries unavailable")
-        XCTAssertEqual(rest(.deviceRead, DeviceReadState.unavailable("the symbol is gone").note!), "Device batteries unavailable")
+        XCTAssertEqual(rest(.deviceRead, cardReason), "Some device batteries couldn't be read")
+        XCTAssertEqual(rest(.deviceRead, DeviceReadState.unavailable("the symbol is gone").note!), "Some device batteries couldn't be read")
         XCTAssertEqual(rest(.phone, phoneReason), "iPhone unavailable")
         XCTAssertEqual(rest(.phone, PhoneBatteryModel.note(resolved: nil, sync: .unavailable("the phone refused a session"),
                                                           beaconUnavailable: nil)!), "iPhone unavailable")
@@ -299,20 +353,20 @@ final class DevicesPageModelTests: XCTestCase {
         let beacon = "iPhone level from its nearby beacon · approximate"
         XCTAssertGreaterThan(beacon.count, DevicesPageModel.restBudget)
         XCTAssertEqual(rest(.phone, beacon), "iPhone note")
-        XCTAssertEqual(rest(.deviceRead, String(repeating: "word ", count: 20) + "— why"), "Device batteries unavailable",
+        XCTAssertEqual(rest(.deviceRead, String(repeating: "word ", count: 20) + "— why"), "Some device batteries couldn't be read",
                        "an over-budget head is not cut")
         // every short form is either the text before " — ", the whole text, or a fixed summary
         for (kind, text) in [(DevicesPageModel.WirelessNote.Kind.deviceRead, cardReason), (.phone, phoneReason), (.phone, beacon)] {
             let r = rest(kind, text)
             XCTAssertLessThanOrEqual(r.count, DevicesPageModel.restBudget)
             let head = text.components(separatedBy: " — ").first!
-            XCTAssertTrue(r == head || r == text || ["Device batteries unavailable", "iPhone note"].contains(r), r)
+            XCTAssertTrue(r == head || r == text || ["Some device batteries couldn't be read", "iPhone note"].contains(r), r)
         }
     }
 
     func testTheVoiceOverStrings() {
         let n = DevicesPageModel.wirelessNotes(cardNote: cardReason, phoneNote: phoneReason)!
-        XCTAssertEqual(n.accessibilityLabel, "Device batteries unavailable, and 1 more note")
+        XCTAssertEqual(n.accessibilityLabel, "Some device batteries couldn't be read, and 1 more note")
         XCTAssertEqual(n.accessibilityHint, "Shows all notes")
     }
 

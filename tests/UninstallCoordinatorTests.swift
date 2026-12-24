@@ -89,6 +89,31 @@ final class UninstallCoordinatorTests: XCTestCase {
         restoreUnneededAfterFirstAsk: Bool? = nil,
         custodyAbsent: Bool = true
     ) -> (UninstallCoordinator, OrderLog) {
+        let (coord, log, _, _) = makeCoordinatorAndSeams(
+            limitOutcomes: limitOutcomes, energyOK: energyOK, scheduleOK: scheduleOK,
+            primaryDaemonError: primaryDaemonError, legacyDaemonError: legacyDaemonError, loginError: loginError,
+            limitReading: limitReading, helperStatus: helperStatus, helperAnswers: helperAnswers,
+            restoreUnneeded: restoreUnneeded, restoreUnneededAfterFirstAsk: restoreUnneededAfterFirstAsk,
+            custodyAbsent: custodyAbsent)
+        return (coord, log)
+    }
+
+    /// The same factory, also handing back the seams and the primary daemon so a test can change the world
+    /// between two clicks (wave D fix round: the helper approved after the preflight stop).
+    private func makeCoordinatorAndSeams(
+        limitOutcomes: [CommandOutcome] = [.applied],
+        energyOK: Bool = true,
+        scheduleOK: Bool = true,
+        primaryDaemonError: Error? = nil,
+        legacyDaemonError: Error? = nil,
+        loginError: Error? = nil,
+        limitReading: Int? = 100,
+        helperStatus: DaemonServiceStatus = .enabled,
+        helperAnswers: Bool = true,
+        restoreUnneeded: Bool = false,
+        restoreUnneededAfterFirstAsk: Bool? = nil,
+        custodyAbsent: Bool = true
+    ) -> (UninstallCoordinator, OrderLog, MockSeams, MockDaemon) {
         let log = OrderLog()
         let seams = MockSeams(log: log, limitOutcomes: limitOutcomes, energyOK: energyOK, scheduleOK: scheduleOK)
         seams.limitReading = limitReading
@@ -104,7 +129,7 @@ final class UninstallCoordinatorTests: XCTestCase {
             legacyDaemon: MockDaemon(log: log, label: "daemon.legacy", error: legacyDaemonError),
             loginItem: MockLogin(log: log, error: loginError),
             residue: seams, helper: seams)
-        return (coord, log)
+        return (coord, log, seams, primary)
     }
 
     private func err(_ msg: String) -> Error {
@@ -391,7 +416,8 @@ final class UninstallCoordinatorTests: XCTestCase {
         XCTAssertEqual(log.calls,
                        ["quiesce", "preflight", "energy", "schedule", "daemon.primary", "daemon.legacy", "login", "residue"],
                        "no Set and no re-read for a limit the app never changed")
-        XCTAssertEqual(coord.steps.map(\.status), Array(repeating: .done, count: 6))
+        XCTAssertEqual(coord.steps.map(\.status), [.skipped] + Array(repeating: .done, count: 5),
+                       "wave D, R-b: the skipped limit step shows as skipped, not ✓")
         XCTAssertEqual(coord.steps.map(\.title), UninstallCoordinator.stepTitles)
         XCTAssertEqual(coord.terminal, .completed)
     }
@@ -424,5 +450,170 @@ final class UninstallCoordinatorTests: XCTestCase {
             XCTAssertFalse(LiveLimitRestoring.restoreIsUnneeded(custody: nil, custodyUnreadable: false, setup: setup),
                            "\(setup) is operational or undetermined: restore as before")
         }
+    }
+
+    // MARK: t14 — QA round 1, wave D, R-b: a skipped step has its own mark and word
+
+    func testOnlyASkippedStepCarriesTheWord() {
+        XCTAssertEqual(UninstallCoordinator.StepStatus.skipped.word, "skipped")
+        for status in [UninstallCoordinator.StepStatus.pending, .running, .done, .failed("x")] {
+            XCTAssertNil(status.word, "\(status)")
+        }
+        XCTAssertNotEqual(UninstallCoordinator.StepStatus.skipped, .done)
+    }
+
+    // MARK: t15 — QA round 1, wave D, R-a: "Uninstall anyway" after the helper preflight stopped the run
+
+    func testUninstallAnywayIsOfferedOnlyAfterTheHelperPreflightStop() async {
+        let (notEnabled, _) = makeCoordinator(helperStatus: .requiresApproval)
+        XCTAssertFalse(notEnabled.canUninstallAnyway, "not before a run")
+        await notEnabled.run()
+        XCTAssertTrue(notEnabled.canUninstallAnyway, "the default is still the safe stop; anyway is a second click")
+        let (notAnswering, _) = makeCoordinator(helperAnswers: false)
+        await notAnswering.run()
+        XCTAssertTrue(notAnswering.canUninstallAnyway)
+        for (coord, _) in [makeCoordinator(limitOutcomes: [.issueFailed(.error(.launchFailed))]), makeCoordinator(energyOK: false),
+                           makeCoordinator(scheduleOK: false), makeCoordinator()] {
+            await coord.run()
+            XCTAssertFalse(coord.canUninstallAnyway, "a failed restore or a finished run offers no way past it")
+        }
+    }
+
+    func testUninstallAnywaySkipsTheHelperStepsAndListsWhatItLeft() async {
+        let (coord, log) = makeCoordinator(helperStatus: .requiresApproval)
+        await coord.run()
+        XCTAssertEqual(log.calls, ["quiesce", "resume"])
+        await coord.runAnyway()
+        XCTAssertEqual(log.calls, ["quiesce", "resume",
+                                   "quiesce", "limit", "readLimit", "daemon.primary", "daemon.legacy", "login", "residue"],
+                       "no Energy Mode or schedule call — they need the helper (still not enabled: the re-check needs no round trip)")
+        XCTAssertEqual(coord.steps.map(\.status), [.done, .skipped, .skipped, .done, .done, .done])
+        XCTAssertEqual(coord.terminal, .completed)
+        XCTAssertEqual(coord.notRestored, [UninstallCoordinator.energyNotRestored, UninstallCoordinator.scheduleNotRestored])
+        XCTAssertFalse(coord.canUninstallAnyway)
+    }
+
+    func testUninstallAnywayStillStopsOnALimitThatWillNotRestore() async {
+        let (coord, log) = makeCoordinator(limitOutcomes: [.issueFailed(.error(.launchFailed))], helperAnswers: false)
+        await coord.run()
+        await coord.runAnyway()
+        XCTAssertEqual(log.calls, ["quiesce", "preflight", "resume", "quiesce", "preflight", "limit", "resume"],
+                       "RISK-1: never tear down around an unrestored limit, on this route too")
+        if case .failed = coord.steps[0].status {} else { XCTFail("step 1 failed, got \(coord.steps[0].status)") }
+        if case .aborted(step: 1, _) = coord.terminal {} else { XCTFail("aborted on step 1, got \(coord.terminal)") }
+        XCTAssertTrue(coord.notRestored.isEmpty)
+        XCTAssertFalse(log.calls.contains("daemon.primary"))
+    }
+
+    func testUninstallAnywayKeepsTheLimitSkipWhenThereIsNoLimitToRestore() async {
+        let (coord, log) = makeCoordinator(helperStatus: .notRegistered, restoreUnneeded: true)
+        await coord.run()
+        await coord.runAnyway()
+        XCTAssertFalse(log.calls.contains("limit"))
+        XCTAssertEqual(coord.steps.map(\.status), [.skipped, .skipped, .skipped, .done, .done, .done])
+        XCTAssertEqual(coord.terminal, .completed)
+    }
+
+    func testRunAnywayDoesNothingWithoutThePreflightStop() async {
+        let (coord, log) = makeCoordinator()
+        await coord.runAnyway()
+        XCTAssertTrue(log.calls.isEmpty)
+        XCTAssertEqual(coord.terminal, .notStarted)
+    }
+
+    // MARK: t16 — wave D fix round 1 (review I-1): "anyway" checks the helper again; the stop can be tried again
+
+    func testUninstallAnywayTakesTheFullRouteWhenTheHelperWasApprovedSinceTheStop() async {
+        let (coord, log, _, primary) = makeCoordinatorAndSeams(helperStatus: .requiresApproval)
+        await coord.run()
+        XCTAssertTrue(coord.canUninstallAnyway)
+        primary.statusValue = .enabled          // the user followed the stop's advice
+        await coord.runAnyway()
+        XCTAssertEqual(log.calls, ["quiesce", "resume",
+                                   "quiesce", "preflight", "limit", "energy", "schedule", "readLimit",
+                                   "daemon.primary", "daemon.legacy", "login", "residue"],
+                       "the helper answers now, so Energy Mode and the schedule are restored after all")
+        XCTAssertEqual(coord.steps.map(\.status), Array(repeating: .done, count: 6))
+        XCTAssertEqual(coord.terminal, .completed)
+        XCTAssertTrue(coord.notRestored.isEmpty, "nothing was left as it is")
+    }
+
+    func testUninstallAnywayTakesTheFullRouteWhenTheHelperAnswersAgain() async {
+        let (coord, log, seams, _) = makeCoordinatorAndSeams(helperAnswers: false)
+        await coord.run()
+        seams.helperAnswersValue = true
+        await coord.runAnyway()
+        XCTAssertTrue(log.calls.contains("energy") && log.calls.contains("schedule"))
+        XCTAssertTrue(coord.notRestored.isEmpty)
+        XCTAssertEqual(coord.terminal, .completed)
+    }
+
+    func testUninstallAnywayStillSkipsTheHelperStepsWhileTheHelperIsStillOff() async {
+        let (coord, log, _, _) = makeCoordinatorAndSeams(helperAnswers: false)
+        await coord.run()
+        await coord.runAnyway()
+        XCTAssertEqual(log.calls, ["quiesce", "preflight", "resume",
+                                   "quiesce", "preflight", "limit", "readLimit",
+                                   "daemon.primary", "daemon.legacy", "login", "residue"])
+        XCTAssertEqual(coord.steps.map(\.status), [.done, .skipped, .skipped, .done, .done, .done])
+        XCTAssertEqual(coord.notRestored, [UninstallCoordinator.energyNotRestored, UninstallCoordinator.scheduleNotRestored])
+    }
+
+    func testTryAgainResetsAStoppedUninstallSoItCanRunAgain() async {
+        let (coord, log, _, primary) = makeCoordinatorAndSeams(helperStatus: .requiresApproval)
+        await coord.run()
+        XCTAssertTrue(coord.canTryAgain)
+        primary.statusValue = .enabled
+        await coord.run()
+        XCTAssertEqual(log.calls, ["quiesce", "resume"], "a stopped run is not re-run by itself")
+        coord.tryAgain()
+        XCTAssertEqual(coord.terminal, .notStarted)
+        XCTAssertEqual(coord.steps.map(\.status), Array(repeating: .pending, count: 6))
+        XCTAssertFalse(coord.canTryAgain)
+        await coord.run()
+        XCTAssertEqual(coord.terminal, .completed)
+        XCTAssertTrue(log.calls.contains("energy") && log.calls.contains("schedule"))
+    }
+
+    func testTryAgainIsOfferedOnEveryStopAndNothingElse() async {
+        for (coord, _) in [makeCoordinator(helperAnswers: false), makeCoordinator(limitOutcomes: [.issueFailed(.error(.launchFailed))]),
+                           makeCoordinator(energyOK: false), makeCoordinator(scheduleOK: false)] {
+            XCTAssertFalse(coord.canTryAgain, "not before a run")
+            await coord.run()
+            XCTAssertTrue(coord.canTryAgain, "every stop says \"try again\" and nothing was torn down")
+        }
+        let (done, log) = makeCoordinator()
+        await done.run()
+        XCTAssertFalse(done.canTryAgain)
+        done.tryAgain()
+        XCTAssertEqual(done.terminal, .completed, "a finished uninstall is never reset")
+        XCTAssertEqual(log.calls.filter { $0 == "quiesce" }.count, 1)
+    }
+
+    // MARK: t17 — wave D fix round 1 (review M-1): a skipped step that a later re-read did set is done
+
+    func testASkippedLimitStepTheReReadRestoredIsDone() async {
+        let (coord, log) = makeCoordinator(limitReading: 80, restoreUnneeded: true, custodyAbsent: false)
+        await coord.run()
+        XCTAssertEqual(log.calls.filter { $0 == "limit" }.count, 1, "the re-read set 100")
+        XCTAssertEqual(coord.steps[0].status, .done, "the Set ran, so the step is not \"skipped\"")
+        XCTAssertEqual(coord.terminal, .completed)
+    }
+
+    func testASkippedLimitStepStaysSkippedWhenTheReReadFindsNothingToDo() async {
+        let (coord, log) = makeCoordinator(restoreUnneeded: true)
+        await coord.run()
+        XCTAssertFalse(log.calls.contains("limit"))
+        XCTAssertEqual(coord.steps[0].status, .skipped)
+    }
+
+    // MARK: t18 — wave D fix round 1 (review M-2): the anyway copy claims only what the code does
+
+    func testTheAnywayCopyClaimsNoLimitSetAndNoOneChangedEnergyMode() {
+        XCTAssertFalse(UninstallCoordinator.uninstallAnywayCaption.contains("is still set back"))
+        XCTAssertTrue(UninstallCoordinator.uninstallAnywayCaption.contains("if Battery changed it"))
+        XCTAssertFalse(UninstallCoordinator.energyNotRestored.contains("If you changed it"))
+        XCTAssertEqual(UninstallCoordinator.energyNotRestored,
+                       "Energy Mode is left as it is — set it in System Settings → Battery if you want it changed.")
     }
 }

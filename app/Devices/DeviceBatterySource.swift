@@ -372,7 +372,11 @@ final class DeviceBatterySource: ObservableObject {
         devices = DeviceMerge.merge(accessories: accessories, ioreg: ioreg, asOf: t)
         // A failed read stays `.unavailable` EVEN IF the fallback produced rows — the card is then
         // incomplete, and saying so is the whole point of the three-state result.
-        if let failure { readState = .unavailable(failure) }
+        if let failure {
+            // Wave D fix round 1: the page shows plain words, so the technical reason is logged (on a change only).
+            if readState != .unavailable(failure) { NSLog("battery_app: device batteries unavailable — \(failure)") }
+            readState = .unavailable(failure)
+        }
         else { readState = devices.isEmpty ? .noneConnected : .devices }
         lastFetch = t
     }

@@ -231,7 +231,25 @@ final class HelperRegistrationTests: XCTestCase {
     }
 
     func testUntrustedLocationGuidanceNamesTheInstaller() {
-        XCTAssertTrue(HelperUIState.untrustedLocation.guidance.contains("install-release.sh"))
+        // Wave D (ruled by the owner 2026-12-24): plain words on screen, the installer in the log.
+        XCTAssertEqual(HelperUIState.untrustedLocation.guidance,
+                       "Not the installed copy, so the energy helper is off. Open Battery from Applications.")
+        XCTAssertFalse(HelperUIState.untrustedLocation.guidance.contains("install-release.sh"))
+        XCTAssertTrue(HelperUIState.untrustedLocation.logDetail?.contains("install-release.sh") ?? false)
+    }
+
+    func testThePlainGuidanceKeepsTheTechnicalDetailForTheLog() {
+        XCTAssertEqual(HelperUIState.needsManualReset.guidance,
+                       "The energy helper is stuck. Restart your Mac, then open Battery again.")
+        XCTAssertTrue(HelperUIState.needsManualReset.logDetail?.contains("sudo sfltool resetbtm") ?? false,
+                      "the reset command stays in the log")
+        XCTAssertEqual(HelperUIState.signatureMismatch.guidance,
+                       "This copy of Battery wasn't built to run its energy helper. Reinstall Battery.")
+        XCTAssertTrue(HelperUIState.signatureMismatch.logDetail?.contains("signature") ?? false)
+        for state in [HelperUIState.needsManualReset, .signatureMismatch, .untrustedLocation] {
+            XCTAssertFalse(state.guidance.contains("sfltool") || state.guidance.contains("`"), "\(state): no command on screen")
+        }
+        XCTAssertNil(HelperUIState.enabled.logDetail)
     }
     // MARK: - QA round 1, D2: Login Items opens on its own at most once per version
 
@@ -277,5 +295,17 @@ final class HelperRegistrationTests: XCTestCase {
         XCTAssertFalse(LoginItemsAutoOpen.claim(state: .requiresApproval, currentVersion: "1.2", defaults: defaults))
         LoginItemsAutoOpen.rearmIfEnabled(state: .enabled, defaults: defaults)
         XCTAssertTrue(LoginItemsAutoOpen.claim(state: .requiresApproval, currentVersion: "1.2", defaults: defaults))
+    }
+
+    // Wave D fix round 1 (review M-5): the stuck helper's reset command is reachable from the banner's hover.
+    func testTheStuckHelperHoverNamesTheResetCommand() {
+        let hover = HelperUIState.needsManualReset.hoverDetail ?? ""
+        XCTAssertTrue(hover.hasPrefix(HelperUIState.needsManualReset.guidance))
+        XCTAssertTrue(hover.contains("sudo sfltool resetbtm"))
+        XCTAssertTrue(hover.contains("restart"))
+        XCTAssertFalse(hover.contains("help page"))
+        for state in [HelperUIState.enabled, .requiresApproval, .notRegistered, .notFound, .signatureMismatch, .untrustedLocation] {
+            XCTAssertNil(state.hoverDetail, "\(state)")
+        }
     }
 }

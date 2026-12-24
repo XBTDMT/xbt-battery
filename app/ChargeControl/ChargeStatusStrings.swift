@@ -147,11 +147,19 @@ enum ChargeStatusStrings {
     // amendment the review required, not polish. Each says the condition, what it means for the pack,
     // and where Resume lands.
 
-    /// Engine note when Pause is refused because a Top Up is active.
-    static let pauseRefusedDuringTopUp = "Wait for the Top Up to finish, or cancel it"
-    /// The greyed Pause's hover and VoiceOver text during a Top Up.
+    /// Engine note when Pause is refused because a Top Up is active and Cancel is offered (ruled by the owner
+    /// 2026-12-24, wave D).
+    static let pauseRefusedDuringTopUp = "Pause is off during a Top Up — wait for it to finish, or cancel it."
+    /// The same refusal while the Top Up cannot be cancelled (its Set is in flight): no "or cancel it" (QA round 1,
+    /// wave D, R-c — follows C2's `canCancel` choice).
+    static let pauseRefusedDuringTopUpNoCancel = "Pause is off during a Top Up — wait for it to finish."
+    /// The refusal that matches what the UI offers. Also the greyed Pause's hover and VoiceOver text.
     static func pauseBlockedByTopUpHint(canCancel: Bool) -> String {
-        canCancel ? pauseRefusedDuringTopUp : "Wait for the Top Up to finish"   // the short one is DRAFT copy
+        canCancel ? pauseRefusedDuringTopUp : pauseRefusedDuringTopUpNoCancel
+    }
+    /// Either refusal sentence (the engine re-words a standing one when Cancel comes or goes).
+    static func isPauseRefusal(_ text: String) -> Bool {
+        text == pauseRefusedDuringTopUp || text == pauseRefusedDuringTopUpNoCancel
     }
     /// Why Top Up is refused (and greyed) while charging is paused.
     static let topUpRefusedWhilePaused = "Resume charging first"

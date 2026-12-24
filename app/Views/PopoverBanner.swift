@@ -10,7 +10,8 @@ import Foundation
 /// tint is a semantic token the view maps to `DSColor`. Strings are the draft register (sentence
 /// case, D7) and live here — a sibling of `ChargeStatusStrings` — never inline in the view (§4).
 
-/// What the banner's single trailing action does (D5-A3): each exception routes to its standing home.
+/// What clicking the banner does (D5-A3; since wave D, pick 1C, the WHOLE banner is the button, marked "›"): each
+/// exception routes to its standing home.
 /// The charge-control family (setup required, degraded, helper attention) opens Settings · General's
 /// Charge control group; the auto-energy hold opens Settings · Automation. (Low Power is action-less.)
 enum PopoverBannerAction: Equatable, Sendable {
@@ -31,8 +32,16 @@ struct PopoverBannerContent: Equatable, Sendable {
     let symbol: String
     let message: String
     let tint: BannerTint
-    let actionTitle: String?
     let action: PopoverBannerAction?
+    /// Wave D fix round 1: a longer hover text where the sentence leaves out a fix (the stuck helper's reset
+    /// command); nil = the hover is the sentence.
+    var hoverDetail: String? = nil
+
+    /// The banner's hover text.
+    var hoverText: String { hoverDetail ?? message }
+
+    /// VoiceOver's hint on a clickable banner (wave D, pick 1C): it says where the click goes. nil = not a button.
+    var accessibilityHint: String? { action == nil ? nil : PopoverBannerStrings.opensSettingsHint }
 }
 
 /// The active-exception snapshot, extracted by the view from the live models (all plain values, so the
@@ -40,6 +49,8 @@ struct PopoverBannerContent: Equatable, Sendable {
 struct PopoverBannerInputs: Equatable, Sendable {
     var helperAttention = false
     var helperMessage = ""
+    /// `HelperUIState.hoverDetail` for the helper banner's hover, when there is one.
+    var helperHover: String? = nil
     var setupRequired = false
     var degraded = false
     /// #29 C1 re-home: the charge-control honesty layer's single arbitrated PERSISTENT problem, already
@@ -182,9 +193,9 @@ enum PopoverBannerStrings {
     static let degraded = "Read-back is off — the limit shown is the value the app last set."
     static let lowPowerBatteryLow = "Battery is low, so Low Power Mode is on."
     static let autoEnergyHold = "Low Power is held while the battery is low."
-    // D5-A3 action labels (draft): the charge-control family routes to General, auto-energy to Automation.
-    static let setupAction = "Set up"
-    static let openSettingsAction = "Open settings"
+    /// Wave D, pick 1C (ruled by the owner 2026-12-24): the banner itself is the button; its separate "Open settings" /
+    /// "Set up" button is gone. Both routes (General, Automation) open Settings.
+    static let opensSettingsHint = "Opens Settings"
 }
 
 /// #29 C1 re-home: the composed strings the re-homed rows render. They are here rather than interpolated
@@ -194,8 +205,15 @@ enum PopoverBannerStrings {
 enum PopoverDetailStrings {
     /// The running Top Up pill. `soc` is live and updating throughout the climb; the pill showed a bare
     /// spinner because this had no reader, making a stalled climb indistinguishable from a working one.
-    /// Falls back to the plain word only while the SoC is genuinely unread.
-    static func topUpProgress(soc: Int?) -> String { soc.map { "\($0)% → 100%" } ?? "Top Up" }
+    /// Falls back to the plain words only while the SoC is genuinely unread. Wave D, pick 3B (ruled by the owner
+    /// 2026-12-24): the progress has its own line under the limit strip, so it names itself.
+    ///
+    /// Fix round 1 (review M-7): while the limit is being set back (`restoring`: the reverting / retrying phases) it
+    /// says so instead — "Topping up · 100% → 100%" claimed a climb beside the "trying again" note.
+    static func topUpProgress(soc: Int?, restoring: Bool = false, restoringTo limit: Int? = nil) -> String {
+        if restoring { return limit.map { "Setting your limit back to \($0)%…" } ?? "Setting your limit back…" }
+        return soc.map { "Topping up · \($0)% → 100%" } ?? "Topping up"
+    }
 
     /// The 24-hour chart's empty state. Naming the start date is the whole point: "recording since today"
     /// and "recording since three weeks ago, still empty" are the same sentence without it.
@@ -238,42 +256,49 @@ enum PopoverBannerMapper {
         if inputs.helperAttention {
             candidates.append(PopoverBannerContent(
                 severity: .helperAttention, symbol: "exclamationmark.triangle.fill",
-                message: inputs.helperMessage, tint: .attention,
-                actionTitle: PopoverBannerStrings.openSettingsAction, action: .openGeneral))
+                message: inputs.helperMessage, tint: .attention, action: .openGeneral, hoverDetail: inputs.helperHover))
         }
         if inputs.setupRequired {
             candidates.append(PopoverBannerContent(
                 severity: .helperAttention, symbol: "exclamationmark.triangle.fill",
-                message: PopoverBannerStrings.setupRequired, tint: .attention,
-                actionTitle: PopoverBannerStrings.setupAction, action: .openGeneral))
+                message: PopoverBannerStrings.setupRequired, tint: .attention, action: .openGeneral))
         }
         // #29 C1 re-home: FIRST among the `.exception` candidates, so on a tie (arbitration resolves ties
         // to input order) an active charge-control failure outranks the standing "read-back is off" note
         // and the energy-mode holds. It stays BELOW `.helperAttention`: when charge control needs SETUP,
         // `setupRequired` is both more severe and the more actionable sentence.
-        if inputs.chargeProblem {
+        // Wave D fix round 1 (review M-6): a refused Pause during a Top Up is a grey note, not a fault, so at the
+        // same rank it never takes the slot from a warning — it is offered last (ties resolve to input order).
+        let pauseInfo = inputs.chargeProblem
+            && [ChargeStatusStrings.pauseRefusedDuringTopUp, ChargeStatusStrings.pauseRefusedDuringTopUpNoCancel]
+                .contains(inputs.chargeProblemMessage)
+        if inputs.chargeProblem && !pauseInfo {
             candidates.append(PopoverBannerContent(
                 severity: .exception, symbol: "exclamationmark.triangle.fill",
-                message: inputs.chargeProblemMessage, tint: .attention,
-                actionTitle: PopoverBannerStrings.openSettingsAction, action: .openGeneral))
+                message: inputs.chargeProblemMessage, tint: .attention, action: .openGeneral))
         }
         if inputs.degraded {
             candidates.append(PopoverBannerContent(
                 severity: .exception, symbol: "info.circle.fill",
-                message: PopoverBannerStrings.degraded, tint: .neutral,
-                actionTitle: PopoverBannerStrings.openSettingsAction, action: .openGeneral))
+                message: PopoverBannerStrings.degraded, tint: .neutral, action: .openGeneral))
         }
         if inputs.autoEnergyHold {
             candidates.append(PopoverBannerContent(
                 severity: .exception, symbol: "lock.fill",
-                message: inputs.autoEnergyNote ?? PopoverBannerStrings.autoEnergyHold, tint: .attention,
-                actionTitle: PopoverBannerStrings.openSettingsAction, action: .openAutomation))
+                message: inputs.autoEnergyNote ?? PopoverBannerStrings.autoEnergyHold, tint: .attention, action: .openAutomation))
         }
         if inputs.lowPower {
             candidates.append(PopoverBannerContent(
                 severity: .exception, symbol: "leaf.fill",
-                message: PopoverBannerStrings.lowPowerBatteryLow, tint: .lowPower,
-                actionTitle: nil, action: nil))
+                message: PopoverBannerStrings.lowPowerBatteryLow, tint: .lowPower, action: nil))
+        }
+
+        if pauseInfo {
+            // Wave D, pick 5B (ruled by the owner 2026-12-24): no button — Settings cannot cancel a Top Up; Cancel sits
+            // by the progress line.
+            candidates.append(PopoverBannerContent(
+                severity: .exception, symbol: "info.circle.fill",
+                message: inputs.chargeProblemMessage, tint: .neutral, action: nil))
         }
 
         return BannerArbiter.resolve(candidates) { $0.severity }

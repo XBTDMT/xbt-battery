@@ -106,6 +106,7 @@ struct AutomationPage: View {
                 }
             }
             .frame(minHeight: DSMetric.pageHeight, alignment: .top)
+            .background(DSOverlayScroller())   // wave D, pick 6A: the bar floats; the column never narrows
             .background(GeometryReader { geo in
                 Color.clear
                     .preference(key: ContentHeightKey.self, value: geo.size.height)
@@ -448,7 +449,7 @@ struct AutomationPage: View {
                 Spacer(minLength: 4)
                 if isNew {
                     DSTextAction(title: "Add") { commitDraft(isNew: true) }
-                    DSTextAction(title: "Cancel", dim: true) { closeEditor() }
+                    DSTextAction(title: "Cancel") { closeEditor() }
                 } else {
                     DSTextAction(title: "Done") { commitDraft(isNew: false) }
                     DSTextAction(title: "Delete", role: .destructive) {
@@ -514,7 +515,7 @@ struct AutomationPage: View {
                 Spacer(minLength: 4)
                 editorCaption("via pmset")
                 if !sleepWakeOff || !(sleepWake.lastReadback?.events.isEmpty ?? true) {
-                    DSTextAction(title: "Off", dim: true) { offSleepWake() }
+                    DSTextAction(title: "Off") { offSleepWake() }
                         .disabled(sleepWake.isApplyInFlight)
                 }
             }
@@ -528,7 +529,7 @@ struct AutomationPage: View {
                     DSTextAction(title: "Replace and apply") {
                         sleepWake.apply(confirmed: true); confirmApply = nil; closeEditor()
                     }
-                    DSTextAction(title: "Cancel", dim: true) { confirmApply = nil }
+                    DSTextAction(title: "Cancel") { confirmApply = nil }
                 }
             }
             if let reason = confirmCancel {
@@ -538,7 +539,7 @@ struct AutomationPage: View {
                     DSTextAction(title: "Remove it", role: .destructive) {
                         sleepWake.cancel(confirmed: true); confirmCancel = nil; closeEditor()
                     }
-                    DSTextAction(title: "Keep it", dim: true) { confirmCancel = nil }
+                    DSTextAction(title: "Keep it") { confirmCancel = nil }
                 }
             }
             if keepAwake.isOn && sleepWake.config.sleepEnabled {
@@ -610,12 +611,14 @@ struct AutomationPage: View {
                         DSSurface.text2)
             case .failed(let token): return ("Schedule change failed (\(token)).", DSColor.attention)
             case .unreachable:
-                return ("Energy helper unavailable. Approve it in System Settings to set a schedule.", DSColor.attention)
+                return (EnergyModeController.helperOffMessage, DSColor.attention)
             }
         }()
-        // R15 F1: one line at rest (truncated), the full two lines while an editor is open.
+        // R15 F1: one line at rest (truncated), the full two lines while an editor is open. The helper-off line
+        // always wraps (QA round 1, wave D, ruled by the owner 2026-12-24: "Let it wrap, since this page already scrolls").
         if let (text, tint) = line {
-            Text(text).font(.system(size: 10.5)).foregroundStyle(tint).lineLimit(isEditing ? 2 : 1)
+            let wraps = sleepWake.lastApplyStatus == .unreachable
+            Text(text).font(.system(size: 10.5)).foregroundStyle(tint).lineLimit(wraps ? nil : (isEditing ? 2 : 1))
                 .truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 4).padding(.horizontal, 2)
         }
@@ -752,7 +755,8 @@ struct AutomationPage: View {
         if let s = keepAwake.session {
             HStack(spacing: 6) {
                 Text(sessionLine(s)).font(.system(size: 10.5).monospacedDigit()).foregroundStyle(DSSurface.text2).lineLimit(1)
-                DSTextAction(title: "Off", dim: true) { keepAwake.disable() }
+                // Wave D, pick 7B (ruled by the owner 2026-12-24): an accent action that says what it does.
+                DSTextAction(title: "Turn off") { keepAwake.disable() }
                 Spacer(minLength: 0)
             }
             .padding(.bottom, 3)
