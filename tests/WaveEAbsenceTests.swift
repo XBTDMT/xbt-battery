@@ -255,6 +255,24 @@ final class WaveEAbsenceTests: XCTestCase {
         }
     }
 
+    /// The Top Up pill's text room on the Now page: the render harness's `now · now-topup` cut
+    /// "Topping up · 32% → 100%, then 80%" at "…then 8…", which measures 196.5 pt (2026-12-25). Kept 4 pt under it.
+    static let topUpPillTextWidth: CGFloat = 192
+
+    func testEveryTopUpProgressLineFitsThePill() {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+        var lines: [String] = []
+        for soc in [nil, 1, 9, 10, 88, 99] as [Int?] {
+            for limit in [nil, 50, 80, 95, 100] as [Int?] {
+                lines.append(PopoverDetailStrings.topUpProgress(soc: soc, restoringTo: limit))
+            }
+        }
+        for line in lines {
+            let width = (line as NSString).size(withAttributes: [.font: font]).width
+            XCTAssertLessThanOrEqual(width, Self.topUpPillTextWidth, "\"\(line)\" is cut off in the Top Up pill (\(width) pt)")
+        }
+    }
+
     func testTheUntrustedCopyBannerIsShortButHoversInFull() {
         XCTAssertNotEqual(HelperUIState.untrustedLocation.bannerText, HelperUIState.untrustedLocation.guidance)
         XCTAssertTrue(HelperUIState.untrustedLocation.bannerText.contains("Applications"))

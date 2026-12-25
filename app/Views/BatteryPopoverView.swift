@@ -831,7 +831,8 @@ struct BatteryPopoverView: View {
 
     @ViewBuilder private func rootBanner(_ c: PopoverBannerContent) -> some View {
         DSBanner(symbol: c.symbol, message: c.message, tint: bannerTint(c.tint),
-                 action: bannerAction(c.action), actionHint: c.accessibilityHint, hoverText: c.hoverText)
+                 action: bannerAction(c.action), actionHint: c.accessibilityHint, hoverText: c.hoverText,
+                 warning: c.isWarning)
     }
 
     /// D5-A3: map the banner's routed action to the app-level SettingsRouter (charge-control family →

@@ -42,6 +42,11 @@ struct PopoverBannerContent: Equatable, Sendable {
 
     /// VoiceOver's hint on a clickable banner (wave D, pick 1C): it says where the click goes. nil = not a button.
     var accessibilityHint: String? { action == nil ? nil : PopoverBannerStrings.opensSettingsHint }
+
+    /// A warning (the orange ⚠ family) rather than a note. Mock differences, ruled by the owner 2026-12-25
+    /// ("recommended for both approved"; knowledge/35-mock-differences.html §1 B): a warning sits on an orange-tinted
+    /// fill, as the mocks drew it; a note (neutral) and the Low Power banner keep the grey group fill.
+    var isWarning: Bool { tint == .attention }
 }
 
 /// The active-exception snapshot, extracted by the view from the live models (all plain values, so the
@@ -215,9 +220,16 @@ enum PopoverDetailStrings {
     ///
     /// Fix round 1 (review M-7): while the limit is being set back (`restoring`: the reverting / retrying phases) it
     /// says so instead — "Topping up · 100% → 100%" claimed a climb beside the "trying again" note.
+    ///
+    /// Mock differences, ruled by the owner 2026-12-25 (knowledge/35-mock-differences.html §2 C): the strip keeps the live
+    /// 100 selected (the limit macOS holds now, as the Limit row says), so the climb names the limit that comes back —
+    /// ", then 80%" — whenever it is known and below 100. That form leads with the button's own name, "Top up", because
+    /// "Topping up · 32% → 100%, then 80%" (205 pt) is cut off in the pill's ≈ 196 pt (the render harness, 2026-12-25);
+    /// `testEveryTopUpProgressLineFitsThePill` measures every value.
     static func topUpProgress(soc: Int?, restoring: Bool = false, restoringTo limit: Int? = nil) -> String {
         if restoring { return limit.map { "Setting your limit back to \($0)%…" } ?? "Setting your limit back…" }
-        return soc.map { "Topping up · \($0)% → 100%" } ?? "Topping up"
+        guard let limit, limit < 100 else { return soc.map { "Topping up · \($0)% → 100%" } ?? "Topping up" }
+        return (soc.map { "Top up · \($0)% → 100%" } ?? "Top up") + ", then \(limit)%"
     }
 
     /// The 24-hour chart's empty state. Naming the start date is the whole point: "recording since today"

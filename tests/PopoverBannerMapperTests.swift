@@ -6,6 +6,29 @@ import XCTest
 /// and the D5 single-slot priority (helper attention > power/limit exception > informational).
 final class PopoverBannerMapperTests: XCTestCase {
 
+    /// Mock differences, ruled by the owner 2026-12-25 ("recommended for both approved"; knowledge/35-mock-differences.html
+    /// §1 B): a warning banner (the orange ⚠ family) sits on an orange-tinted fill; a note (neutral ⓘ) and the Low Power
+    /// banner keep the grey group fill.
+    func testOnlyAWarningBannerGetsTheOrangeFill() {
+        let warnings: [(inout PopoverBannerInputs) -> Void] = [
+            { $0.helperAttention = true; $0.helperMessage = "This copy of Battery can't run its energy helper." },
+            { $0.setupRequired = true },
+            { $0.chargeProblem = true; $0.chargeProblemMessage = "limit was changed outside the app" },
+            { $0.autoEnergyHold = true },
+        ]
+        for set in warnings {
+            var i = PopoverBannerInputs(); set(&i)
+            XCTAssertEqual(PopoverBannerMapper.banner(for: i)?.isWarning, true, "\(i)")
+        }
+        var degraded = PopoverBannerInputs(); degraded.degraded = true
+        XCTAssertEqual(PopoverBannerMapper.banner(for: degraded)?.isWarning, false)
+        var lowPower = PopoverBannerInputs(); lowPower.lowPower = true
+        XCTAssertEqual(PopoverBannerMapper.banner(for: lowPower)?.isWarning, false)
+        var pauseInfo = PopoverBannerInputs(); pauseInfo.chargeProblem = true
+        pauseInfo.chargeProblemMessage = ChargeStatusStrings.pauseRefusedDuringTopUp
+        XCTAssertEqual(PopoverBannerMapper.banner(for: pauseInfo)?.isWarning, false, "the Pause refusal is a grey note (pick 5B)")
+    }
+
     func testHealthyIsSilent() {
         XCTAssertNil(PopoverBannerMapper.banner(for: PopoverBannerInputs()))
     }

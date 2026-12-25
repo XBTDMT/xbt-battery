@@ -19,6 +19,9 @@ struct DSBanner: View {
     var actionHint: String? = nil
     /// The hover text; nil = the sentence (wave D fix round 1: the stuck helper's banner adds its reset command).
     var hoverText: String? = nil
+    /// A warning rather than a note: the card is tinted with `tint` (14 % fill, 35 % hairline) instead of the grey group
+    /// fill. Mock differences, ruled by the owner 2026-12-25 (knowledge/35-mock-differences.html §1 B), as the mocks drew it.
+    var warning: Bool = false
 
     var body: some View {
         if let action {
@@ -59,7 +62,14 @@ struct DSBanner: View {
         }
         .padding(DSMetric.groupPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DSFill.group, in: RoundedRectangle(cornerRadius: DSMetric.radiusGroup, style: .continuous))
+        .background(warning ? AnyShapeStyle(tint.opacity(0.14)) : AnyShapeStyle(DSFill.group),
+                    in: RoundedRectangle(cornerRadius: DSMetric.radiusGroup, style: .continuous))
+        .overlay {
+            if warning {
+                RoundedRectangle(cornerRadius: DSMetric.radiusGroup, style: .continuous)
+                    .strokeBorder(tint.opacity(0.35), lineWidth: 1)
+            }
+        }
         .contentShape(RoundedRectangle(cornerRadius: DSMetric.radiusGroup, style: .continuous))
     }
 }

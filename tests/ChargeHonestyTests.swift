@@ -349,8 +349,19 @@ final class PopoverDetailStringsTests: XCTestCase {
         XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: 100, restoring: true, restoringTo: 80), "Setting your limit back to 80%…")
         XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: nil, restoring: true, restoringTo: 85), "Setting your limit back to 85%…")
         XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: 100, restoring: true, restoringTo: nil), "Setting your limit back…")
-        XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: 87, restoring: false, restoringTo: 80), "Topping up · 87% → 100%",
-                       "the captured limit is known during the climb too; only the phase decides the words")
+        XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: 87, restoring: false, restoringTo: 80), "Top up · 87% → 100%, then 80%",
+                       "the captured limit is known during the climb too; only the phase decides set-back vs climb")
+    }
+
+    func test_topUpProgress_saysYourLimitComesBack() {
+        // Mock differences, ruled by the owner 2026-12-25 (knowledge/35-mock-differences.html §2 C): the strip keeps the
+        // live 100 selected, and the climb line says the user's limit returns.
+        XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: 32, restoringTo: 80), "Top up · 32% → 100%, then 80%")
+        XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: nil, restoringTo: 85), "Top up, then 85%")
+        XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: 32, restoringTo: nil), "Topping up · 32% → 100%",
+                       "an unknown limit is not named")
+        XCTAssertEqual(PopoverDetailStrings.topUpProgress(soc: 32, restoringTo: 100), "Topping up · 32% → 100%",
+                       "nothing to come back to")
     }
 
     func test_historyEmpty_namesWhenRecordingStarted() {
