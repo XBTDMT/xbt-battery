@@ -5,6 +5,13 @@ import Foundation
 /// SwiftUI), so it compiles into `BatteryTests` host-app-free and every string the page shows is
 /// assertable without a view. `AutomationPage` is the one consumer.
 enum AutomationPageModel {
+    // Wave E (VM live test 2026-12-24, F7): the sparse-state hint, as one wrapping sentence whose example is a link.
+    static let eveningHoldLead = "Add an evening hold, e.g."
+    static let eveningHoldLink = "22:00 → 80%"
+    static let eveningHoldTail = "keeps the pack off 100% overnight"
+    /// The link's target — handled in-page (it opens the add editor pre-filled); never leaves the app.
+    static let eveningHoldURL = URL(string: "battery-internal://automation/add-evening-hold")!
+
 
     // MARK: - header
 

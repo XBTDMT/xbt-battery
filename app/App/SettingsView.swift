@@ -165,6 +165,10 @@ struct SettingsView: View {
         Section("Charge control") {
             chargeControlStatusRow
 
+            // Wave E fix round 1 (review I-2): no battery, no setup to walk through.
+            if monitor.snapshot.hasNoBattery {
+                EmptyView()
+            } else {
             switch setupFlow.state {
             case .missing(let names):
                 chargeControlSetupWalkthrough(missing: names)
@@ -176,6 +180,7 @@ struct SettingsView: View {
                 chargeControlDegradedDetail
             case .ready, .unknown:
                 EmptyView()
+            }
             }
 
             chargeControlHelperRemediation
@@ -194,6 +199,9 @@ struct SettingsView: View {
     /// Pure state→(word, detail, tint) mapping for the status row (kept out of the @ViewBuilder so its
     /// switch stays a value expression, not a view branch). Strings draft-registered per §4.
     private var chargeControlStatus: (word: String, detail: String, tint: Color) {
+        if monitor.snapshot.hasNoBattery {   // wave E fix round 1 (review I-2)
+            return (ChargeControlStatusStrings.noBattery, ChargeControlStatusStrings.noBatteryDetail, DSColor.textSecondary)
+        }
         switch setupFlow.state {
         case .ready:
             return (ChargeControlStatusStrings.active, ChargeControlStatusStrings.activeDetail, DSColor.textPrimary)
@@ -290,6 +298,7 @@ struct SettingsView: View {
         // The two timestamps the staleness call was made from, so the claim above is checkable rather
         // than asserted — and so a wrong verdict is diagnosable instead of merely wrong.
         if let observed = HelperHealthCopy.daemonDetail(helperHealth.daemonImage,
+                                                       registration: helperHealth.registration,   // wave E, F8
                                                        formatted: Self.helperTimestamp) {
             Text(observed)
                 .font(DSType.caption).foregroundStyle(DSColor.textTertiary)
@@ -307,8 +316,21 @@ struct SettingsView: View {
 
     // MARK: - Automation · charge schedule (4.C, SPEC sec 5) — relocated verbatim from BatteryPopoverView
 
+    /// Wave E fix round 2 (review-E-fix1 I-2r): on a Mac that positively has no battery every schedule control is
+    /// disabled and the reason leads the section — a limit rule has nothing to act on. Unread presence: as before.
     @ViewBuilder
     private var scheduleSection: some View {
+        let noBattery = monitor.snapshot.hasNoBattery
+        if noBattery {
+            Text(NowNotes.noBatteryText)
+                .font(DSType.caption).foregroundStyle(DSColor.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        Group { scheduleControls }.disabled(noBattery)
+    }
+
+    @ViewBuilder
+    private var scheduleControls: some View {
         Toggle("Enabled", isOn: Binding(get: { schedule.config.enabled },
                                         set: { schedule.setEnabled($0) }))
             .toggleStyle(.switch).controlSize(.mini)

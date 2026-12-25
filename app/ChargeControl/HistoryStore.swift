@@ -187,7 +187,10 @@ extension AggregateMonthRead {
 struct HistorySample {
     let soc: Int?
     let watts: Double?
-    let onAC: Bool
+    /// Wave E (VM live test 2026-12-24, F1): the snapshot's three-state source. nil = unread, and an unread source
+    /// writes no charge row — it used to be recorded as "on battery" (`powerSource == .ac`), so an unread stretch
+    /// counted as awake time on battery. The gap reads as asleep / no record instead.
+    let onAC: Bool?
     let state: String
     let limit: Int?
     let healthPct: Double?
@@ -475,12 +478,19 @@ final class HistoryStore: ObservableObject {
     /// — never from the display read path, which runs inside SwiftUI bodies.
     @Published private(set) var unreadableAggregateMonths: Set<String> = []
 
+    /// Wave E fix round 1 (review I-3): false once uninstall has removed the app's data — then nothing is recorded,
+    /// flushed or maintained, so `Application Support/BatteryApp` is not recreated this session. Production passes
+    /// the preference gate (`AppDefaults.shared.isClosed`); the default never stops.
+    private let writesAllowed: () -> Bool
+
     init(root: URL, now: @escaping () -> Int = { Int(Date().timeIntervalSince1970) },
-         monotonic: @escaping () -> Int? = HistoryStore.continuousSeconds, bufferCap: Int = 10_000) {
+         monotonic: @escaping () -> Int? = HistoryStore.continuousSeconds, bufferCap: Int = 10_000,
+         writesAllowed: @escaping () -> Bool = { true }) {
         self.root = root
         self.now = now
         self.monotonic = monotonic
         self.bufferCap = bufferCap
+        self.writesAllowed = writesAllowed
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
         // Final review F8: three-state. A marker that is there but will not read or parse is NOT "never
         // recorded" — the old `try?` made it so, and the first ingest then wrote today over the user's
@@ -500,6 +510,7 @@ final class HistoryStore: ObservableObject {
     // MARK: - the ONE ingest path (charge + health)
 
     func ingest(_ s: HistorySample) {
+        guard writesAllowed() else { buffer.removeAll(); healthBuffer.removeAll(); return }   // review I-3
         let ts = now()
         markRecordingSince(ts)
         recordCharge(ts, s)
@@ -508,7 +519,8 @@ final class HistoryStore: ObservableObject {
     }
 
     private func recordCharge(_ ts: Int, _ s: HistorySample) {
-        let row = ChargePoint(ts: ts, soc: s.soc, watts: s.watts, onAC: s.onAC, state: s.state, limit: s.limit)
+        guard let onAC = s.onAC else { return }   // wave E, F1: an unread source is not a row
+        let row = ChargePoint(ts: ts, soc: s.soc, watts: s.watts, onAC: onAC, state: s.state, limit: s.limit)
         // Immediate transition rows (state / onAC / SoC step) ride the 4.D events; otherwise ≤1/60 s.
         let transition = lastCharge == nil
             || row.state != lastCharge!.state
@@ -567,6 +579,7 @@ final class HistoryStore: ObservableObject {
     /// Flush the buffer — grouped by UTC day so a midnight-crossing buffer lands in both files (rows
     /// land by UTC, never duplicated/lost). Seam: also called on quit/sleep.
     func flush() {
+        guard writesAllowed() else { return }   // review I-3: the app's data was removed
         guard !buffer.isEmpty || !healthBuffer.isEmpty else { return }
         let groups = Dictionary(grouping: buffer, by: { HistoryFormat.dayKey($0.ts) })
         var failed: [ChargePoint] = []
@@ -697,6 +710,7 @@ final class HistoryStore: ObservableObject {
     // MARK: - daily maintenance (aggregate THEN delete — the data-loss guard, sec 3)
 
     func runMaintenance() {
+        guard writesAllowed() else { return }   // review I-3
         let clockNow = now()
         let clockToday = HistoryFormat.utcDayStart(clockNow)
         var mono = monotonic()

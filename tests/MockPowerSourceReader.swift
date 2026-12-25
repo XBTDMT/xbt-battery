@@ -7,6 +7,8 @@ import Foundation
 final class MockPowerSourceReader: PowerSourceReading {
     var liveDescription: [String: Any]?
     var diagnosticsProperties: [String: Any]?
+    /// Wave E: the power-source inventory (nil = the read failed, like the protocol default).
+    var inventory: PowerSourceInventory?
     private var onChange: (() -> Void)?
 
     init(live: [String: Any]? = nil, diagnostics: [String: Any]? = nil) {
@@ -16,6 +18,7 @@ final class MockPowerSourceReader: PowerSourceReading {
 
     func readLiveDescription() -> [String: Any]? { liveDescription }
     func readDiagnosticsProperties() -> [String: Any]? { diagnosticsProperties }
+    func readPowerSourceInventory() -> PowerSourceInventory? { inventory }
     func startLiveUpdates(onChange: @escaping () -> Void) { self.onChange = onChange }
     func stopLiveUpdates() { onChange = nil }
 

@@ -127,6 +127,8 @@ enum DayPageModel {
     /// "157 / 140" split into the two numbers (the view draws the slash in tertiary). A day known only as
     /// NET (aggregates, §5) shows the signed net in the first slot and "net" in the second.
     static func whColumns(_ row: HistoryMetrics.DayRow) -> (first: String, second: String) {
+        // Wave E (VM live test 2026-12-24, F4): a day with no watts reading measured no energy — "—", never "0 / 0".
+        guard row.whMeasured else { return ("—", "—") }
         if row.whIsNet {
             let net = row.whIn - row.whOut
             return (net < 0 ? "−\(Int((-net).rounded()))" : "\(Int(net.rounded()))", "net")
@@ -143,6 +145,13 @@ enum DayPageModel {
     /// "9h" — awake hours on battery, rounded to the hour.
     static func awakeText(seconds: Int) -> String {
         "\(Int((Double(max(0, seconds)) / 3600).rounded()))h"
+    }
+
+    /// Wave E, F4: the awake-on-battery column — "—" when the day's record covers no awake time, or when the Mac has
+    /// no battery (there is no time on battery to count); "0h" only where the record covers the day and it was 0.
+    static func awakeText(_ row: HistoryMetrics.DayRow, noBattery: Bool = false) -> String {
+        guard row.awakeRecorded, !noBattery else { return "—" }
+        return awakeText(seconds: row.awakeOnBattery_s)
     }
 
     // MARK: - heatmap cells
@@ -166,10 +175,11 @@ enum DayPageModel {
     // MARK: - accessibility
 
     /// §10: each day row is ONE element; this is its value string.
-    static func rowAXValue(_ row: HistoryMetrics.DayRow) -> String {
+    static func rowAXValue(_ row: HistoryMetrics.DayRow, noBattery: Bool = false) -> String {
         let wh = whColumns(row)
-        let energy = row.whIsNet ? "\(wh.first) watt-hours net" : "\(wh.first) watt-hours out, \(wh.second) in"
-        var s = "\(energy); average \(avgWText(row.avgW_onBattery)); \(awakeText(seconds: row.awakeOnBattery_s)) awake on battery"
+        let measured = row.whIsNet ? "\(wh.first) watt-hours net" : "\(wh.first) watt-hours out, \(wh.second) in"
+        let energy = row.whMeasured ? measured : "no energy measured"
+        var s = "\(energy); average \(avgWText(row.avgW_onBattery)); \(awakeText(row, noBattery: noBattery)) awake on battery"
         let onPower = row.cells.filter { $0.hasRows && $0.onPower }.count
         let asleep = row.cells.filter { !$0.hasRows }.count
         s += "; \(onPower) hours on power, \(asleep) hours asleep"

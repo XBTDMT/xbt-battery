@@ -578,7 +578,7 @@ struct KeepAwakePresetStore {
     static let key = "keepAwake.lastPreset.v1"
     private let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    init(defaults: UserDefaults = AppDefaults.shared) { self.defaults = defaults }
 
     func loadDetailed() -> KeepAwakePresetLoad {
         guard let stored = defaults.object(forKey: Self.key) else { return .none }

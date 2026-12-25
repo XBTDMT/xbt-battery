@@ -10,4 +10,11 @@ protocol PowerSourceReading: AnyObject {
     func startLiveUpdates(onChange: @escaping () -> Void)
     /// Remove + release the source (idempotent).
     func stopLiveUpdates()
+    /// Wave E, F13: the power-source list (nil when the read failed). Asked only when `readLiveDescription` is nil.
+    func readPowerSourceInventory() -> PowerSourceInventory?
+}
+
+extension PowerSourceReading {
+    /// Readers that do not implement the inventory report it unread, so their behaviour is unchanged.
+    func readPowerSourceInventory() -> PowerSourceInventory? { nil }
 }

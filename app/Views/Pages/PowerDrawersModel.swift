@@ -66,6 +66,41 @@ enum PowerDrawersModel {
         source == .sustained ? EnergyPageModel.sustainedCaption : EnergyPageModel.sampleCaption
     }
 
+    // MARK: - wave E (VM live test 2026-12-24, F3): the empty list says what it knows
+
+    /// The empty list while the helper is off or unreachable: nothing was measured, so nothing may be said to be idle.
+    static let helperOffSentence = "Can't measure apps — the energy helper is off."
+    /// The empty list before any sample has completed (none ran, or every one failed).
+    static let notSampledSentence = "No sample yet."
+    /// The Now strip's "nothing" — only after a successful sample with nothing in it, the helper delivering.
+    static let nowNothingText = "No apps drew measurable power in the sample"
+    /// The Energy list's "nothing" — the same rule.
+    static let energyNothingText = "No app is using significant energy right now."
+
+    /// Fix round 1 (review M-2): the snapshot lists (Now's strip, Energy › Now) need no helper — they read the
+    /// processes' own energy counters. A sample that came back with every counter at zero measured nothing.
+    static let noAppEnergySentence = "Can't measure apps — this Mac reports no app energy."
+
+    /// The snapshot list's "cannot measure" cause, from the snapshot's OWN outcome (never the helper's): a finished
+    /// sample whose total is zero. nil = it can measure (or has not sampled yet — `sampled` says that).
+    static func snapshotCannotMeasure(lastFetch: Int?, totalMillijoules: Double) -> String? {
+        lastFetch != nil && totalMillijoules <= 0 ? noAppEnergySentence : nil
+    }
+
+    /// The sustained ranking's "cannot measure" cause: it is the helper's (`powermetrics` runs there).
+    static func sustainedCannotMeasure(helperUnavailable: Bool) -> String? {
+        helperUnavailable ? helperOffSentence : nil
+    }
+
+    /// What an EMPTY list says. In order: a sample in flight ("Sampling…"); the list's own reason it cannot measure;
+    /// no successful sample yet; and only then the "nothing" sentence the caller passes.
+    static func emptyListText(sampling: Bool, cannotMeasure: String?, sampled: Bool, nothing: String) -> String {
+        if sampling { return "Sampling…" }
+        if let cannotMeasure { return cannotMeasure }
+        if !sampled { return notSampledSentence }
+        return nothing
+    }
+
     /// A stable key for "the inputs changed" — the views re-resolve identity (plist parses, icon fetches)
     /// only when this changes, never per render.
     static func inputsKey(source: Source, snapshotIDs: [Int], sustainedIDs: [String]) -> String {

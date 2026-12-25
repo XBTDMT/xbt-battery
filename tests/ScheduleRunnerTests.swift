@@ -56,7 +56,8 @@ final class ScheduleRunnerTests: XCTestCase {
     /// Build an engine whose current limit is `baseline`, plus a runner wired to mock seams.
     private func makeRunner(rules: [ChargeRule], enabled: Bool, now: Date, baseline: Int,
                             setupReady: Bool = true,
-                            isSetupReady: (() -> Bool)? = nil)
+                            isSetupReady: (() -> Bool)? = nil,
+                            noBattery: @escaping () -> Bool = { false })
     async -> (ScheduleRunner, ChargeLimitEngine, MockShortcutRunner, MockScheduleClock, MockPacer, MemStore) {
         let mockRunner = MockShortcutRunner([.init(.success(stdout: ""), file: String(baseline))])
         let engine = ChargeLimitEngine(runner: mockRunner, captureStore: MockPauseCaptureStore(),
@@ -66,7 +67,8 @@ final class ScheduleRunnerTests: XCTestCase {
         let clock = MockScheduleClock(now); let pacer = MockPacer()
         let store = MemStore(ChargeScheduleConfig(enabled: enabled, rules: rules, presetOffered: false))
         let runner = ScheduleRunner(engine: engine, store: store, clock: clock, pacer: pacer,
-                                    isSetupReady: isSetupReady ?? { setupReady }, calendarProvider: { var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "America/Chicago")!; return c })
+                                    isSetupReady: isSetupReady ?? { setupReady }, noBattery: noBattery,
+                                    calendarProvider: { var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "America/Chicago")!; return c })
         return (runner, engine, mockRunner, clock, pacer, store)
     }
 
@@ -207,6 +209,45 @@ final class ScheduleRunnerTests: XCTestCase {
         for _ in 0..<10 { await Task.yield() }
         XCTAssertEqual(runner.note, "Schedule paused — setup required")
         XCTAssertFalse(mock.invocationNames.contains("Battery Limit 80"))
+    }
+
+    // MARK: - wave E fix round 2 (review-E-fix1 I-2r): a Mac that positively has no battery
+
+    func testNoBatteryNeverFiresAndSaysWhyNotSetup() async {
+        // Setup granted and a rule due: on a Mac with no battery the runner still runs no `shortcuts run`.
+        let (runner, engine, mock, _, _, store) = await makeRunner(rules: [A], enabled: true,
+                                                                   now: date(2026, 6, 10, 22, 1), baseline: 100,
+                                                                   noBattery: { true })
+        let before = mock.invocationNames.count
+        runner.start()
+        runner.recompute(.wake)
+        runner.resumeNow()
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(mock.invocationNames.count, before, "no shortcut runs on a Mac with no battery")
+        XCTAssertEqual(engine.limit, .known(100))
+        XCTAssertTrue(store.loadFired().isEmpty, "the occurrence is not consumed")
+        XCTAssertEqual(runner.note, ScheduleRunner.noBatteryNote, "the reason, not \"setup required\"")
+    }
+
+    func testNoBatteryOutranksSetupRequired() async {
+        let (runner, _, _, _, _, _) = await makeRunner(rules: [A], enabled: true,
+                                                       now: date(2026, 6, 10, 22, 1), baseline: 100,
+                                                       setupReady: false, noBattery: { true })
+        runner.start()
+        XCTAssertEqual(runner.note, ScheduleRunner.noBatteryNote, "the setup prompt is not offered with no battery")
+    }
+
+    func testABatteryMacStillFiresWithTheGateWired() async {
+        var noBattery = true
+        let (runner, engine, mock, _, _, _) = await makeRunner(rules: [A], enabled: true,
+                                                               now: date(2026, 6, 10, 22, 1), baseline: 100,
+                                                               noBattery: { noBattery })
+        mock.script([.init(.success(stdout: "")), .init(.success(stdout: ""), file: "80")])
+        runner.start()
+        XCTAssertEqual(runner.note, ScheduleRunner.noBatteryNote)
+        noBattery = false   // e.g. unread → present: today's behaviour
+        runner.recompute(.wake)
+        await drain(until: engine.limit == .known(80), "with a battery the due rule fires")
     }
 
     func testPauseSuspendsWithNoteNoFire() async {

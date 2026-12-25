@@ -210,11 +210,23 @@ struct EnergyPage: View {
         }
     }
 
+    /// Wave E (VM live test 2026-12-24, F3): with the helper off or unreachable the list says it cannot measure; only a
+    /// successful sample with nothing in it says "nothing" (`PowerDrawersModel.emptyListText`).
+    /// Fix round 1 (review M-2): each list names its OWN cause — the sustained ranking the helper's, the snapshot the
+    /// snapshot's (it needs no helper).
     private var emptyRankingText: String {
         if showingSustained {
-            return sustained.isRefreshing && sustained.apps.isEmpty ? "Sampling…" : "No app is using significant energy right now."
+            return PowerDrawersModel.emptyListText(
+                sampling: sustained.isRefreshing && sustained.apps.isEmpty,
+                cannotMeasure: PowerDrawersModel.sustainedCannotMeasure(
+                    helperUnavailable: sustained.unavailableReason == .helperUnavailable),
+                sampled: !sustained.isUnavailable, nothing: PowerDrawersModel.energyNothingText)
         }
-        return energySource.isRefreshing && energySource.apps.isEmpty ? "Sampling…" : "No app is using significant energy right now."
+        return PowerDrawersModel.emptyListText(
+            sampling: energySource.isRefreshing && energySource.apps.isEmpty,
+            cannotMeasure: PowerDrawersModel.snapshotCannotMeasure(
+                lastFetch: energySource.lastFetch, totalMillijoules: energySource.totalMillijoules),
+            sampled: energySource.lastFetch != nil, nothing: PowerDrawersModel.energyNothingText)
     }
 
     /// icon 22 · displayName + faint subtitle · bar · %.
@@ -274,7 +286,8 @@ struct EnergyPage: View {
     // MARK: - Power now
 
     private var railRows: [EnergyPageModel.KVRow] {
-        EnergyPageModel.railRows(powerReader.readings, hasProbed: powerReader.hasProbed)
+        EnergyPageModel.railRows(powerReader.readings, hasProbed: powerReader.hasProbed,
+                                 hasAttempted: powerReader.hasAttempted)
     }
 
     /// The mock's `.kv` grid: Pack · one row per rail · Adapter.

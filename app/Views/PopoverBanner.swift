@@ -60,6 +60,9 @@ struct PopoverBannerInputs: Equatable, Sendable {
     var autoEnergyHold = false
     var autoEnergyNote: String? = nil
     var lowPower = false
+    /// Wave E fix round 1 (review I-2): the Mac positively has no internal battery. Charge control cannot exist here,
+    /// so no setup, read-back, charge-problem or telemetry banner is offered — the notes line says why.
+    var noBattery = false
 }
 
 /// #29 C1 re-home — the PERSISTENT half of the charge-control honesty layer.
@@ -180,6 +183,8 @@ enum ChargeHonesty {
     /// matched on the composed, tagged string, and never on any other grounds. A failure that lost the
     /// slot to a helper or setup banner still renders under the card, which is the whole point: the
     /// promotion must not be able to make a failure disappear.
+    /// Wave E, F6: `bannerMessage` is the banner's FULL sentence (`PopoverBannerContent.hoverText`) — its shown form may
+    /// be the two-line short form.
     static func bannerAlreadyCarries(status: CommandStatus, prefix: String,
                                      bannerMessage: String?) -> Bool {
         guard let failure = missedCommandFailure(status, prefix: prefix) else { return false }
@@ -248,6 +253,32 @@ enum PopoverHeroStrings {
     static func paused(_ pct: Int) -> String { "Paused at \(pct)%" }
 }
 
+/// Wave E (VM live test 2026-12-24, F6): pick 1C promised the banner fits in TWO lines; at the real width
+/// (`BannerFitTests`) the longest charge-control sentences ran to three or four and were cut. Each has a two-line form
+/// here that keeps its claim; the banner shows it and its hover carries the full sentence. A sentence with no entry
+/// shows as is. Matched as a SUBSTRING so a source prefix ("Scheduled: ") or an engine note joined with "; " keeps it.
+enum BannerTwoLine {
+    static let shortForms: [(full: String, short: String)] = [
+        (ChargeStatusStrings.errorLabel(.automationBlocked),
+         "Couldn't run your shortcut — a permission may block it."),
+        (ChargeStatusStrings.errorLabel(.getOutputUnparseable),
+         "Couldn't read the limit — its output format may have changed."),
+        (ChargeStatusStrings.errorLabel(.shortcutsBinaryAbsent),
+         "The shortcuts tool is missing — the limit can't be set."),
+        (ChargeStatusStrings.errorLabel(.limitMismatchAfterSet),
+         "The limit didn't stick — something else may control it."),
+        (ChargeStatusStrings.resumeRestorePointLostNote,
+         "Charging resumed — the old limit couldn't be read, so set it again."),
+        (BehaviorConfirm.flowOnlyNote,
+         "Confirmed from charge flow only — no capacity reading."),
+    ]
+
+    /// The banner's form of `text`.
+    static func form(_ text: String) -> String {
+        shortForms.reduce(text) { $0.replacingOccurrences(of: $1.full, with: $1.short) }
+    }
+}
+
 enum PopoverBannerMapper {
     /// Build the active-exception candidates and return the single arbitrated winner (nil = silent).
     static func banner(for inputs: PopoverBannerInputs) -> PopoverBannerContent? {
@@ -258,7 +289,7 @@ enum PopoverBannerMapper {
                 severity: .helperAttention, symbol: "exclamationmark.triangle.fill",
                 message: inputs.helperMessage, tint: .attention, action: .openGeneral, hoverDetail: inputs.helperHover))
         }
-        if inputs.setupRequired {
+        if inputs.setupRequired && !inputs.noBattery {
             candidates.append(PopoverBannerContent(
                 severity: .helperAttention, symbol: "exclamationmark.triangle.fill",
                 message: PopoverBannerStrings.setupRequired, tint: .attention, action: .openGeneral))
@@ -269,15 +300,17 @@ enum PopoverBannerMapper {
         // `setupRequired` is both more severe and the more actionable sentence.
         // Wave D fix round 1 (review M-6): a refused Pause during a Top Up is a grey note, not a fault, so at the
         // same rank it never takes the slot from a warning — it is offered last (ties resolve to input order).
-        let pauseInfo = inputs.chargeProblem
+        let pauseInfo = inputs.chargeProblem && !inputs.noBattery
             && [ChargeStatusStrings.pauseRefusedDuringTopUp, ChargeStatusStrings.pauseRefusedDuringTopUpNoCancel]
                 .contains(inputs.chargeProblemMessage)
-        if inputs.chargeProblem && !pauseInfo {
+        if inputs.chargeProblem && !pauseInfo && !inputs.noBattery {
+            let short = BannerTwoLine.form(inputs.chargeProblemMessage)   // wave E, F6: two lines; the hover is in full
             candidates.append(PopoverBannerContent(
                 severity: .exception, symbol: "exclamationmark.triangle.fill",
-                message: inputs.chargeProblemMessage, tint: .attention, action: .openGeneral))
+                message: short, tint: .attention, action: .openGeneral,
+                hoverDetail: short == inputs.chargeProblemMessage ? nil : inputs.chargeProblemMessage))
         }
-        if inputs.degraded {
+        if inputs.degraded && !inputs.noBattery {
             candidates.append(PopoverBannerContent(
                 severity: .exception, symbol: "info.circle.fill",
                 message: PopoverBannerStrings.degraded, tint: .neutral, action: .openGeneral))
@@ -313,6 +346,9 @@ enum PopoverBannerMapper {
 struct NowNote: Equatable, Sendable {
     /// Declaration order IS urgency order (most urgent first) — `allCases` and `rawValue` are the ranking.
     enum Kind: Int, CaseIterable, Sendable {
+        /// Wave E (VM live test 2026-12-24, F13): the Mac positively reads as having no battery, so the limit strip,
+        /// Pause and Top up are off. A standing fact that explains the disabled controls, so it leads.
+        case noBattery
         case keepAwakeInterruption   // the claim was broken: work already lost (orange)
         case pauseCaveat             // the honest limits of Pause, standing under the Resume button
         case lastCommand             // the last command's source-tagged outcome (+ its transient confirmation)
@@ -408,8 +444,12 @@ enum NowNotes {
         return text
     }
 
+    /// Wave E, F13: the one plain line under the controls on a Mac with no battery.
+    static let noBatteryText = "This Mac has no battery."
+
     private static func fallback(_ kind: NowNote.Kind) -> String {
         switch kind {
+        case .noBattery:             return noBatteryText
         case .keepAwakeInterruption: return "Your Mac slept while this was on — anything running stopped."
         case .pauseCaveat:           return "Pause caveat — see the full note."
         case .lastCommand:           return "Last charge command — see the full note."

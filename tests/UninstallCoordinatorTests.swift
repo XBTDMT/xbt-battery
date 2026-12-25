@@ -1,4 +1,5 @@
 import XCTest
+import Shared   // BatteryAppIDs (wave E, F10)
 
 /// 5.5 Cut 2 — the ordered uninstall teardown. These are ORDERING proofs: the three restores
 /// (limit → energy → schedule) MUST all succeed, in order, BEFORE anything is unregistered; any
@@ -87,14 +88,16 @@ final class UninstallCoordinatorTests: XCTestCase {
         helperAnswers: Bool = true,
         restoreUnneeded: Bool = false,
         restoreUnneededAfterFirstAsk: Bool? = nil,
-        custodyAbsent: Bool = true
+        custodyAbsent: Bool = true,
+        loginStatus: LoginStatus = .enabled,
+        helperState: HelperUIState? = nil
     ) -> (UninstallCoordinator, OrderLog) {
         let (coord, log, _, _) = makeCoordinatorAndSeams(
             limitOutcomes: limitOutcomes, energyOK: energyOK, scheduleOK: scheduleOK,
             primaryDaemonError: primaryDaemonError, legacyDaemonError: legacyDaemonError, loginError: loginError,
             limitReading: limitReading, helperStatus: helperStatus, helperAnswers: helperAnswers,
             restoreUnneeded: restoreUnneeded, restoreUnneededAfterFirstAsk: restoreUnneededAfterFirstAsk,
-            custodyAbsent: custodyAbsent)
+            custodyAbsent: custodyAbsent, loginStatus: loginStatus, helperState: helperState)
         return (coord, log)
     }
 
@@ -112,7 +115,9 @@ final class UninstallCoordinatorTests: XCTestCase {
         helperAnswers: Bool = true,
         restoreUnneeded: Bool = false,
         restoreUnneededAfterFirstAsk: Bool? = nil,
-        custodyAbsent: Bool = true
+        custodyAbsent: Bool = true,
+        loginStatus: LoginStatus = .enabled,   // wave E: a login item that is on, so step 5 has one to remove
+        helperState: HelperUIState? = nil
     ) -> (UninstallCoordinator, OrderLog, MockSeams, MockDaemon) {
         let log = OrderLog()
         let seams = MockSeams(log: log, limitOutcomes: limitOutcomes, energyOK: energyOK, scheduleOK: scheduleOK)
@@ -127,8 +132,8 @@ final class UninstallCoordinatorTests: XCTestCase {
             automation: seams, limit: seams, energy: seams, schedule: seams,
             primaryDaemon: primary,
             legacyDaemon: MockDaemon(log: log, label: "daemon.legacy", error: legacyDaemonError),
-            loginItem: MockLogin(log: log, error: loginError),
-            residue: seams, helper: seams)
+            loginItem: MockLogin(log: log, status: loginStatus, error: loginError),
+            residue: seams, helper: seams, helperState: { helperState }, log: { _ in })
         return (coord, log, seams, primary)
     }
 
@@ -510,7 +515,8 @@ final class UninstallCoordinatorTests: XCTestCase {
         await coord.run()
         await coord.runAnyway()
         XCTAssertFalse(log.calls.contains("limit"))
-        XCTAssertEqual(coord.steps.map(\.status), [.skipped, .skipped, .skipped, .done, .done, .done])
+        // Wave E fix round 1 (review M-1): a `.notRegistered` helper has nothing to unregister, so step 4 is skipped.
+        XCTAssertEqual(coord.steps.map(\.status), [.skipped, .skipped, .skipped, .skipped, .done, .done])
         XCTAssertEqual(coord.terminal, .completed)
     }
 
@@ -615,5 +621,108 @@ final class UninstallCoordinatorTests: XCTestCase {
         XCTAssertFalse(UninstallCoordinator.energyNotRestored.contains("If you changed it"))
         XCTAssertEqual(UninstallCoordinator.energyNotRestored,
                        "Energy Mode is left as it is — set it in System Settings → Battery if you want it changed.")
+    }
+
+    // MARK: t19 — wave E (VM live test 2026-12-24, F9): the stop names the actual cause, once
+
+    func testACopyOutsideApplicationsStopsWithItsOwnCause() async {
+        // The VM: a copy outside Applications, the helper not enabled. "Allow Battery in Login Items" cannot help it.
+        let (coord, log) = makeCoordinator(helperStatus: .notRegistered, helperState: .untrustedLocation)
+        await coord.run()
+        XCTAssertEqual(log.calls, ["quiesce", "resume"], "nothing was set")
+        XCTAssertEqual(coord.terminal, .aborted(step: 2, reason: UninstallCoordinator.helperUntrustedCopyReason))
+        XCTAssertTrue(UninstallCoordinator.helperUntrustedCopyReason.contains("Open Battery from Applications"))
+        XCTAssertFalse(UninstallCoordinator.helperUntrustedCopyReason.contains("Login Items"))
+        XCTAssertTrue(coord.canUninstallAnyway, "nothing was changed, so the second click is offered")
+    }
+
+    func testEachRegistrationProblemHasItsOwnStop() {
+        XCTAssertEqual(UninstallCoordinator.notEnabledReason(for: .signatureMismatch), UninstallCoordinator.helperSignatureReason)
+        XCTAssertEqual(UninstallCoordinator.notEnabledReason(for: .needsManualReset), UninstallCoordinator.helperStuckReason)
+        XCTAssertEqual(UninstallCoordinator.notEnabledReason(for: .requiresApproval), UninstallCoordinator.helperNotEnabledReason)
+        XCTAssertEqual(UninstallCoordinator.notEnabledReason(for: nil), UninstallCoordinator.helperNotEnabledReason)
+    }
+
+    func testAnUntrustedCopyStopsEvenWhenARegistrationReadsEnabled() async {
+        let (coord, log) = makeCoordinator(helperStatus: .enabled, helperState: .untrustedLocation)
+        await coord.run()
+        XCTAssertFalse(log.calls.contains("limit"))
+        XCTAssertEqual(coord.terminal, .aborted(step: 2, reason: UninstallCoordinator.helperUntrustedCopyReason))
+    }
+
+    func testTheStopParagraphIsShownOnce() async {
+        let (coord, _) = makeCoordinator(helperStatus: .requiresApproval)
+        await coord.run()
+        XCTAssertNil(coord.shownReason(for: coord.steps[1]), "the stop panel carries it; the step row does not repeat it")
+        let (done, _) = makeCoordinator(primaryDaemonError: err("boom"))
+        await done.run()
+        XCTAssertEqual(done.shownReason(for: done.steps[3]), UninstallCoordinator.helperUnregisterFailedReason,
+                       "a teardown failure is shown under its own step")
+    }
+
+    // MARK: t20 — wave E, F10: the "Uninstall anyway" result is honest
+
+    func testALoginItemThatWasNeverOnIsSkipped() async {
+        let (coord, log) = makeCoordinator(loginStatus: .notRegistered)
+        await coord.run()
+        XCTAssertFalse(log.calls.contains("login"), "nothing to remove, nothing attempted")
+        XCTAssertEqual(coord.steps[4].status, .skipped)
+        XCTAssertFalse(coord.completedPartly, "every step finished or had nothing to do")
+    }
+
+    func testFailuresUsePlainWordsAndTheSystemTextGoesToTheLog() async {
+        final class Lines { var all: [String] = [] }
+        let lines = Lines()
+        let log = OrderLog()
+        let seams = MockSeams(log: log, limitOutcomes: [.applied], energyOK: true, scheduleOK: true)
+        seams.limitReading = 100
+        seams.helperAnswersValue = true
+        let primary = MockDaemon(log: log, label: "daemon.primary", error: err("Operation not permitted"))
+        primary.statusValue = .enabled
+        let coord = UninstallCoordinator(
+            automation: seams, limit: seams, energy: seams, schedule: seams, primaryDaemon: primary,
+            legacyDaemon: MockDaemon(log: log, label: "daemon.legacy", error: nil),
+            loginItem: MockLogin(log: log, status: .enabled, error: err("Operation not permitted")),
+            residue: seams, helper: seams, log: { lines.all.append($0) })
+        await coord.run()
+        XCTAssertEqual(coord.steps[3].status, .failed(UninstallCoordinator.helperUnregisterFailedReason))
+        XCTAssertEqual(coord.steps[4].status, .failed(UninstallCoordinator.loginItemRemoveFailedReason))
+        for step in coord.steps { XCTAssertFalse("\(step.status)".contains("Operation not permitted")) }
+        XCTAssertEqual(lines.all.filter { $0.contains("Operation not permitted") }.count, 2)
+        XCTAssertTrue(coord.completedPartly, "no green headline over a failed step")
+    }
+
+    func testTheAnywayRouteIsPartlyDone() async {
+        let (coord, _, _, _) = makeCoordinatorAndSeams(helperStatus: .requiresApproval)
+        await coord.run()
+        await coord.runAnyway()
+        XCTAssertEqual(coord.terminal, .completed)
+        XCTAssertFalse(coord.notRestored.isEmpty)
+        XCTAssertTrue(coord.completedPartly, "Energy Mode and the schedule were not restored")
+        XCTAssertNotEqual(UninstallCoordinator.partlyDoneHeadline, UninstallCoordinator.completedHeadline)
+    }
+
+    func testTheByHandStepsCiteNoSourceTreePath() {
+        XCTAssertFalse(UninstallCoordinator.helperFolderRemoveCommand.contains("scripts/"))
+        XCTAssertFalse(UninstallCoordinator.helperFolderResidueNotice.contains("scripts/"))
+        XCTAssertTrue(UninstallCoordinator.helperFolderRemoveCommand.hasPrefix("sudo rm -rf \"/Library/Application Support/"))
+        XCTAssertTrue(UninstallCoordinator.helperFolderRemoveCommand.hasSuffix("/\(BatteryAppIDs.app)\""))
+    }
+
+    // MARK: t21 — wave E fix round 1 (review M-1): a never-registered helper is skipped, not failed
+
+    func testStepFourSkipsAHelperThatWasNeverRegistered() async {
+        for status in [DaemonServiceStatus.notRegistered, .notFound] {
+            let (coord, log, _, primary) = makeCoordinatorAndSeams(helperStatus: status)
+            primary.error = err("Operation not permitted")
+            await coord.run()          // the preflight stops it
+            await coord.runAnyway()
+            XCTAssertFalse(log.calls.contains("daemon.primary"), "\(status): nothing to unregister")
+            XCTAssertEqual(coord.steps[3].status, .skipped, "\(status)")
+        }
+        let (coord, log, _, _) = makeCoordinatorAndSeams(helperStatus: .requiresApproval)
+        await coord.run()
+        await coord.runAnyway()
+        XCTAssertTrue(log.calls.contains("daemon.primary"), "a helper awaiting approval IS registered")
     }
 }

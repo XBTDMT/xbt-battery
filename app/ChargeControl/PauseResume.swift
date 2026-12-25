@@ -160,12 +160,12 @@ struct UserDefaultsPauseCaptureStore: PauseCaptureStoring {
     static let key = "chargeControl.pauseCapture.v1"
 
     /// Test seam ONLY — a named suite so the REAL decoder can be driven over real bytes (a fake store
-    /// can never prove the production `try?` was the defect). `nil` = `UserDefaults.standard`, the
+    /// can never prove the production `try?` was the defect). `nil` = `AppDefaults.shared` (write-gated), the
     /// production path. Held as a NAME, not a `UserDefaults`, because this store is `Sendable`.
     private let suiteName: String?
     init(suiteName: String? = nil) { self.suiteName = suiteName }
     private var defaults: UserDefaults {
-        guard let suiteName, let d = UserDefaults(suiteName: suiteName) else { return .standard }
+        guard let suiteName, let d = UserDefaults(suiteName: suiteName) else { return AppDefaults.shared }
         return d
     }
 

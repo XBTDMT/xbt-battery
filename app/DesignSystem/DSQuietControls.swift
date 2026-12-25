@@ -46,12 +46,16 @@ struct DSTextAction: View {
     let title: String
     var role: ButtonRole? = nil
     let action: () -> Void
+    /// Wave E (VM live test 2026-12-24, F13): a `.disabled` action LOOKS disabled — the plain button style kept the
+    /// full accent, so a greyed Pause / Top up read as live. Same 0.5 dim as the strip beside it (`DSStrip`).
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Button(role: role, action: action) {
             Text(title)
                 .font(.system(size: 11.5))
                 .foregroundStyle(role == .destructive ? DSColor.critical : DSColor.accent)
+                .opacity(isEnabled ? 1 : 0.5)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

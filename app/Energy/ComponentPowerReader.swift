@@ -49,6 +49,9 @@ public final class ComponentPowerReader: ObservableObject {
     @Published public private(set) var readings: [PowerRailReading] = []
     /// True once at least one sample pair completed (so the view can distinguish "probing" from "none").
     @Published public private(set) var hasProbed = false
+    /// Wave E (VM live test 2026-12-24, F5): true once a sample window has ENDED, whatever it returned — so a reader whose
+    /// IOReport never answers stops saying "measuring…" after the first window.
+    @Published public private(set) var hasAttempted = false
 
     /// The sample interval (two reads spaced this far apart yield the energy delta → watts). Short enough
     /// for a responsive popover, long enough for a stable delta.
@@ -79,6 +82,7 @@ public final class ComponentPowerReader: ObservableObject {
         let deltas = await Task.detached(priority: .utility) {
             sampler.sampleEnergyDeltas(intervalSeconds: interval)
         }.value
+        hasAttempted = true
         guard let deltas else { return }
         // B3: smooth the DISPLAYED figure only. liveReadings is unchanged (liveness/unit/watts); we push
         // each live rail's raw watts into its trailing window and publish the per-rail mean.

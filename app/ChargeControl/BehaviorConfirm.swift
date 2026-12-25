@@ -57,6 +57,9 @@ protocol LimitReading: Sendable {
 ///   would render until the next Set. Both clears are MODEL-side; the view never age-gates.
 @MainActor
 final class BehaviorConfirm: ObservableObject {
+    /// The standing note when a confirm used the charge flow alone (named so the banner's two-line form can match it).
+    nonisolated static let flowOnlyNote = "Confirmed from charge flow only — the battery's raw capacity reading was unavailable."
+
 
     struct Tunables: Sendable {
         var stopWindow_s: TimeInterval = 60        // measured stop ~10–20 s → ~3× margin
@@ -673,7 +676,7 @@ final class BehaviorConfirm: ObservableObject {
         // `verdictWasDegraded`: that flag means one specific thing — the external-change read-back
         // was unavailable — and overloading it would make its own string a lie.
         if rawEvidenceMissing {
-            statusNote = "Confirmed from charge flow only — the battery's raw capacity reading was unavailable."
+            statusNote = Self.flowOnlyNote
         }
         status = verdict
         scheduleVerdictExpiry(verdict)

@@ -11,6 +11,10 @@ final class BatteryMonitor: ObservableObject {
 
     // Held for recomposition (partial data is fine).
     private var latestLive: LiveTelemetry?
+    /// Wave E, F13: what the last read said about an internal battery (`.unread` until one read says).
+    private var latestPresence: BatterySnapshot.BatteryPresence = .unread
+    /// Review I-1: an internal battery's description has read at least once this process — it is never absent after.
+    private var hasReadBattery = false
     private var latestDiagnostics: DiagnosticsTelemetry?
     private var latestSmoothedAmperage: Int?        // rolling-mean current for the hero Time projection
     private var latestEnergyMode: EnergyMode = .unavailable
@@ -352,7 +356,12 @@ final class BatteryMonitor: ObservableObject {
     }
 
     private func refreshLive() {
-        guard let desc = reader.readLiveDescription() else { return }
+        guard let desc = reader.readLiveDescription() else {
+            refreshWithoutInternalBattery()
+            return
+        }
+        latestPresence = .present
+        hasReadBattery = true   // review I-1: latched for the life of the process
         let live = BatteryTelemetryParser.parseLive(desc)
         // A power-source change forgets the trend: a battery-side fall must not read as "not rising on AC"
         // after a plug-in, and an AC-side rise must not follow the Mac onto battery.
@@ -362,6 +371,32 @@ final class BatteryMonitor: ObservableObject {
         }
         latestLive = live
         if let pct = live.chargePercent { packTrend.push(percent: pct, at: monotonicNow()) }
+        recompose()
+    }
+
+    /// Wave E, F13: the internal battery's description is missing. Ask the list whether that is because there is NO
+    /// internal battery (a desktop, or a VM — VM live test 2026-12-24): only a list that read whole and holds none says
+    /// so, and only then does the source come from the providing type ("AC Power" on a desktop), so the Mac reads as
+    /// on power instead of unread. A failed list read changes nothing: the last reading stands, as before.
+    ///
+    /// Fix round 1 (review I-1): a battery this process has once read never becomes absent — a battery cannot leave a
+    /// MacBook, and an IOPS list can read empty for a moment at boot or around wake. The last reading stands. Fix round 2
+    /// (review m-2): a service lookup that could not run leaves the presence as it was. A desktop
+    /// never reads one, so it still reaches absent, and only when no `AppleSmartBattery` service exists either.
+    private func refreshWithoutInternalBattery() {
+        guard !hasReadBattery else { return }
+        guard let inventory = reader.readPowerSourceInventory() else { return }
+        guard !inventory.hasInternalBattery, inventory.batteryService != .found else {
+            latestPresence = .present   // a battery is listed or registered; its description just did not read
+            return
+        }
+        // Fix round 2 (review m-2): a lookup that could not run proves nothing — the presence stays as it was.
+        guard inventory.batteryService == .notFound else { return }
+        latestPresence = .absent
+        if inventory.providingSource != trendSource { packTrend.reset(); packInflow.reset() }
+        trendSource = inventory.providingSource
+        latestLive = LiveTelemetry(chargePercent: nil, isCharging: nil, powerSource: inventory.providingSource,
+                                   minutesToFull: nil, minutesToEmpty: nil)
         recompose()
     }
 
@@ -436,7 +471,8 @@ final class BatteryMonitor: ObservableObject {
             energyMode: latestEnergyMode,
             perSourceMode: latestPerSourceMode,
             packRising: rising,
-            packInflowMilliamps: rising ? packInflow.milliamps(at: now) : nil)
+            packInflowMilliamps: rising ? packInflow.milliamps(at: now) : nil,
+            batteryPresence: latestPresence)
         guard next != snapshot else { return }   // A9: no publish, no sinks, no SwiftUI invalidation
         snapshot = next
     }

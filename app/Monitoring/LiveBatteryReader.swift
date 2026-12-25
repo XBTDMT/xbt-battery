@@ -31,6 +31,40 @@ final class LiveBatteryReader: PowerSourceReading {
         return nil
     }
 
+    /// Wave E, F13: the list itself. nil when the blob, the list or any entry cannot be read — only a list that read
+    /// whole may say "no internal battery".
+    func readPowerSourceInventory() -> PowerSourceInventory? {
+        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else { return nil }
+        guard let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
+        var hasInternal = false
+        for source in list {
+            guard let desc = IOPSGetPowerSourceDescription(blob, source)?.takeUnretainedValue() as? [String: Any] else {
+                return nil
+            }
+            if (desc[kIOPSTypeKey] as? String) == kIOPSInternalBatteryType { hasInternal = true }
+        }
+        // A Get (unretained) — do not release.
+        let providing = IOPSGetProvidingPowerSourceType(blob)?.takeUnretainedValue() as String?
+        return PowerSourceInventory(hasInternalBattery: hasInternal,
+                                    providingSource: BatteryTelemetryParser.providingSource(providing),
+                                    batteryService: Self.lookUpBatteryService())
+    }
+
+    /// Review I-1 / fix round 2 m-2: a read-only match for the battery's IORegistry service (no properties copied,
+    /// every object released at once). `IOServiceGetMatchingService` returns 0 both for "no match" and for a failed
+    /// lookup, so this uses the iterator form, whose `kern_return_t` tells them apart.
+    static func lookUpBatteryService() -> BatteryServiceLookup {
+        guard let matching = IOServiceMatching("AppleSmartBattery") else { return .failed }
+        var iterator: io_iterator_t = 0
+        // `matching` is consumed by the call (CF_RELEASES_ARGUMENT); Swift balances it.
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS else { return .failed }
+        defer { IOObjectRelease(iterator) }
+        let first = IOIteratorNext(iterator)
+        guard first != 0 else { return .notFound }
+        IOObjectRelease(first)
+        return .found
+    }
+
     func readDiagnosticsProperties() -> [String: Any]? {
         // Match by class, not a hard-coded path (Apple Silicon). kIOMainPortDefault = 12+ alias.
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))

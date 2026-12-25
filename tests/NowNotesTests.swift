@@ -34,10 +34,10 @@ final class NowNotesTests: XCTestCase {
 
     func testManyNotesCountTheRestAndLabelTheChip() {
         let s = NowNotes.summary(everyNote)
-        XCTAssertEqual(s?.all.count, 6)
-        XCTAssertEqual(s?.moreCount, 5)
-        XCTAssertEqual(s?.moreLabel, "+5 more ›")
-        XCTAssertEqual(s?.cardTitle, "All 6 notes, most urgent first")
+        XCTAssertEqual(s?.all.count, 7)
+        XCTAssertEqual(s?.moreCount, 6)
+        XCTAssertEqual(s?.moreLabel, "+6 more ›")
+        XCTAssertEqual(s?.cardTitle, "All 7 notes, most urgent first")
     }
 
     func testTwoNotesSayOneMore() {
@@ -49,16 +49,25 @@ final class NowNotesTests: XCTestCase {
 
     // MARK: order
 
-    func testUrgencyOrderIsInterruptionPauseCommandTopUpHighPowerAuto() {
+    func testUrgencyOrderIsNoBatteryInterruptionPauseCommandTopUpHighPowerAuto() {
+        // Wave E, F13: the no-battery line explains why the limit strip, Pause and Top up are off, so it leads.
         XCTAssertEqual(NowNote.Kind.allCases,
-                       [.keepAwakeInterruption, .pauseCaveat, .lastCommand, .topUp, .highPower, .autoEnergy])
+                       [.noBattery, .keepAwakeInterruption, .pauseCaveat, .lastCommand, .topUp, .highPower, .autoEnergy])
         // Fed in the reverse order, the card still reads most urgent first.
         let s = NowNotes.summary(everyNote.reversed())
         XCTAssertEqual(s?.all.map(\.kind), NowNote.Kind.allCases)
     }
 
+    func testTheNoBatteryLineIsOnePlainSentenceThatLeads() {
+        XCTAssertEqual(NowNotes.noBatteryText, "This Mac has no battery.")
+        let s = NowNotes.summary([note(.autoEnergy), NowNote(kind: .noBattery, text: NowNotes.noBatteryText)])
+        XCTAssertEqual(s?.lead.kind, .noBattery)
+        XCTAssertEqual(s?.restText, "This Mac has no battery.")
+        XCTAssertFalse(NowNote(kind: .noBattery, text: NowNotes.noBatteryText).isAttention, "a fact, not a warning")
+    }
+
     func testTheInterruptionNoteWinsWhenPresent() {
-        var notes = everyNote.reversed() as [NowNote]
+        var notes = (everyNote.reversed() as [NowNote]).filter { $0.kind != .noBattery }
         XCTAssertEqual(NowNotes.summary(notes)?.lead.kind, .keepAwakeInterruption)
         notes.removeAll { $0.kind == .keepAwakeInterruption }
         XCTAssertEqual(NowNotes.summary(notes)?.lead.kind, .pauseCaveat, "the next most urgent leads once it is gone")

@@ -124,7 +124,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var scheduleRunner = ScheduleRunner(
         // The schedule only SETS the limit (never a read-back), so degraded mode is operational. Strict
         // == .ready left it paused on macOS 27 (.readyDegraded), so the schedule never ran.
-        engine: engine, isSetupReady: { [weak self] in self?.setupFlow.isOperational ?? false })
+        engine: engine, isSetupReady: { [weak self] in self?.setupFlow.isOperational ?? false },
+        // Fix round 2 (review-E-fix1 I-2r): a Mac that positively has no battery never runs a scheduled Set.
+        noBattery: { [weak self] in self?.monitor.snapshot.hasNoBattery ?? false })
     // Phase 5 #17 Pass 1: the App Intents surface. Routes a Set through the LIVE engine (source
     // .appIntent); isSetUp reads SetupFlow's already-determined operational state (no fresh shortcuts
     // run). Registered via AppDependencyManager on launch (sec 10).
@@ -135,8 +137,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         IntentReadinessGate(timeout: .seconds(2 * (ShortcutsRunner.invocationTimeout + ShortcutsRunner.sigkillGrace)))
     private lazy var intentSurface = ChargeControlIntentSurface(
         setter: engine,
-        isSetUp: { [weak self] in self?.setupFlow.isOperational ?? false },
+        // Fix round 2 (I-2r): no Set from Shortcuts / Siri / Spotlight on a Mac that positively has no battery.
+        isSetUp: { [weak self] in self?.chargeControlOperational ?? false },
         readinessGate: intentReadinessGate)
+    /// Fix round 2 (review-E-fix1 I-2r): charge control can act — setup is operational AND the Mac is not one that
+    /// positively has no battery. Unread presence keeps today's behaviour. Gates the intents and the Top Up resume.
+    private var chargeControlOperational: Bool { setupFlow.isOperational && !monitor.snapshot.hasNoBattery }
     // 4.E #27: launch-at-login model (seamed SMAppService.mainApp).
     private let loginItem = LoginItemModel()
     // 4.F #8: one-shot Top Up — reads SoC/on-AC from the live snapshot.
@@ -151,7 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var topUpIntentSurface = TopUpIntentSurface(
         readinessGate: intentReadinessGate,
         topUp: topUpController,
-        isSetUp: { [weak self] in self?.setupFlow.isOperational ?? false })
+        isSetUp: { [weak self] in self?.chargeControlOperational ?? false })   // fix round 2 (I-2r)
     // Phase 5 #17 Pass 2: the Energy-Mode App Intents surface. Routes a set through the LIVE
     // EnergyModeController, writing the ACTIVE per-source scope resolved LIVE from the snapshot (the picker's
     // (powerSource == .ac) ? .charger : .battery, so the set lands on the profile in use — the HARD SAFETY
@@ -166,7 +172,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // 4.G #28: persistent history (Application Support/BatteryApp/history). Local only, S-N6-clean.
     private lazy var historyStore: HistoryStore = {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        return HistoryStore(root: appSupport.appendingPathComponent("BatteryApp/history", isDirectory: true))
+        return HistoryStore(root: appSupport.appendingPathComponent("BatteryApp/history", isDirectory: true),
+                            writesAllowed: { !AppDefaults.shared.isClosed })   // wave E fix round 1 (review I-3)
     }()
     private let historyMaintenanceScheduler = LiveOneShotScheduler()   // the ONE daily one-shot (chained)
     // 4.H #12: connected-device batteries — fetched on popover OPEN only (no background polling).
@@ -180,7 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // it reads the battery record, which every supported OS publishes. The Devices page reads its rounded
     // `display` (stage 4); stage 5 wires the HUD (inside the support gate).
     private let portPowerSource = PortPowerSource(
-        defaults: .standard, now: { Date() }, clocks: .live,
+        defaults: AppDefaults.shared, now: { Date() }, clocks: .live,
         // 31 G-7: one IOUSB walk per successful diagnostics read (ms, ~60/h) stamps first-seen leaves.
         usb: LiveUSBLeafEnumerator(), osBuild: { PortPowerSource.liveOSBuild() })
     // #EI-1: in-process keep-awake (IOPMAssertion). No root, no helper, no XPC, no SMC. The release
@@ -240,7 +247,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         legacyDaemon: LiveDaemonService(plistName: BatteryAppIDs.legacyHelperPlistName),
         loginItem: LiveLoginItemService(),
         residue: LiveAppResidueRemoving(),
-        helper: helperClient)
+        helper: helperClient,
+        helperState: { [weak self] in self?.helperHealth.registration })   // wave E, F9: the stop names the cause
     private var lastSnapshot: BatterySnapshot?   // #13: last render input, for an immediate settings-driven rerender
 
     /// ENERGY (audit A2) — the render-input gate. The KEY itself now lives in
@@ -587,7 +595,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             soc: snap.chargePercent,
                             watts: HistoryFormat.watts(voltageVolts: snap.voltageVolts,
                                                        amperageMilliamps: snap.amperageMilliamps),
-                            onAC: snap.powerSource == .ac,
+                            onAC: snap.onAC,   // wave E, F1: nil when unread → no charge row
                             state: HistoryFormat.stateString(self.pipeline.telemetryState),
                             limit: self.engine.limit.knownValue,
                             healthPct: snap.healthPercent,
@@ -610,7 +618,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 intentReadinessGate.settle()           // first known-limit read done OR setup-failure taken
                 scheduleRunner.recompute(.launch)      // setup state now known → catch-up may fire
-                if setupFlow.isOperational {           // 4.F: relaunch-resume a persisted Top Up
+                if chargeControlOperational {          // 4.F: relaunch-resume a persisted Top Up (fix round 2: not with no battery)
                     // Top Up is SET-only and resumeOnLaunch is built for degraded mode (it falls back to
                     // the LastSetTracker custody when the Get can't verify), so degraded is operational.
                     await topUpController.resumeOnLaunch()
@@ -692,7 +700,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self, let hud else { return }
                 for notice in notices {
                     hud.reportDeviceNotice(notice, onBattery: self.portPowerSource.externalConnected == false,
-                                           switchOn: DeviceNoticeSetting.isOn(.standard))
+                                           switchOn: DeviceNoticeSetting.isOn(AppDefaults.shared))
                 }
             }
 
@@ -762,11 +770,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSLog("battery_app: energy helper status = \(state) — \(state.guidance)\(state.logDetail.map { " (\($0))" } ?? "")")
         // QA round 1, F1: every later read of an approved helper (the health model's refresh) re-arms it.
         loginItemsRearmCancellable = helperHealth.$registration.sink {
-            LoginItemsAutoOpen.rearmIfEnabled(state: $0, defaults: .standard)
+            LoginItemsAutoOpen.rearmIfEnabled(state: $0, defaults: AppDefaults.shared)
         }
         // QA round 1, D2: at most once per app version; after that the in-app banner carries the ask.
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        if LoginItemsAutoOpen.claim(state: state, currentVersion: version, defaults: .standard) {
+        if LoginItemsAutoOpen.claim(state: state, currentVersion: version, defaults: AppDefaults.shared) {
             SMAppService.openSystemSettingsLoginItems()
         }
         // The dev-loop trap, closed: a rebuild orphaned the running daemon's executable, so the peer pin
@@ -795,8 +803,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// energy-only version. Deduped via UserDefaults so it fires a single time across launches.
     private func showOneTimeMigrationNotice() {
         let key = "didShowEnergyHelperMigrationNotice"
-        guard !UserDefaults.standard.bool(forKey: key) else { return }
-        UserDefaults.standard.set(true, forKey: key)
+        guard !AppDefaults.shared.bool(forKey: key) else { return }
+        AppDefaults.shared.set(true, forKey: key)
         NSLog("battery_app: replaced the privileged helper with a safer energy-only version (one-time migration notice).")
     }
 
@@ -805,7 +813,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         keepAwakeController.releaseForTermination()   // #EI-1 MANDATORY: never leave a dangling assertion
         monitor.stop()
         scheduleRunner.stop()
-        historyStore.flush()   // 4.G: quit flush seam — persist the buffered tail
+        historyStore.flush()   // 4.G: quit flush seam — persist the buffered tail (a no-op once the data is removed)
+        // Wave E (F11; fix round 1, review I-3): every app writer goes through the gate, so nothing lands after the
+        // removal. A last sweep at quit stays only for keys AppKit itself writes into the domain (window frames, the
+        // status-item position) — it is not what keeps the app's own stores out.
+        if AppDefaults.shared.isClosed { LiveAppResidueRemoving().removeAppResidue() }
     }
 
     /// 4.G: the chained daily-maintenance one-shot (aggregate-then-delete + retention). Reschedules
@@ -823,7 +835,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setUpStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
-            button.image = placeholderBatteryImage()  // static placeholder until the first read
+            button.image = MenuBarBatteryIcon.placeholderImage()  // wave E, F2: the dashed placeholder until the first read
             button.imagePosition = .imageTrailing      // % to the LEFT of the glyph (WI-A.1, amends WI-1.4)
             button.title = "…"
             button.target = self
@@ -857,6 +869,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let button = statusItem?.button else { return }
         lastSnapshot = snapshot   // #13: cache the render input so a settings change can rerender immediately
         if let pct = snapshot.chargePercent {
+            // Wave E, F1 (checked): here `onAC` only switches the AC marks ON (bolt, full-on-AC, shortfall); an unread
+            // source draws none of them, which claims nothing either way. The words that make claims use `snapshot.onAC`.
             let onAC = snapshot.powerSource == .ac
             // #23: the bolt follows the TRUTH pipeline (flow-based .charging) when it exists
             // (OS >= 26.4); monitoring-only mode falls back to the Phase-1 IsCharging flag —
@@ -937,7 +951,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             syncGlyphAnimation(active: false)          // no charge reading → nothing to animate
             lastGlyphKey = nil                         // A2: the placeholder is not a keyed render
             button.title = "…"
-            button.image = placeholderBatteryImage()   // never a misleading empty 0% battery
+            button.image = MenuBarBatteryIcon.placeholderImage()   // wave E, F2: a dashed outline — neither full nor 0%
             button.setAccessibilityLabel("Battery")     // #13 (self-audit): honest unknown — don't leave a stale "N%"
         }
     }
@@ -949,13 +963,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // invalidated or the repaint would be skipped as a no-op.
         lastGlyphKey = nil
         if let s = lastSnapshot { updateStatusButton(s) }
-    }
-
-    /// Static placeholder glyph shown before the first read / when charge is nil (WI-A.2).
-    private func placeholderBatteryImage() -> NSImage? {
-        let image = NSImage(systemSymbolName: "battery.100", accessibilityDescription: "Battery")
-        image?.isTemplate = true
-        return image
     }
 
     /// Primary status-item action: a plain left-click toggles the popover (unchanged). A control-click
@@ -1034,7 +1041,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             topUpCanCancel: topUpController.canCancel,
             commandInFlight: engine.commandInFlight,   // 4.3-fix: mirror the popover's Top Up grey-out
             keepAwakeOn: keepAwakeController.isOn,      // #EI-1: active-preset checkmark + Turn Off item
-            keepAwakeActiveDuration: keepAwakeController.session?.duration)
+            keepAwakeActiveDuration: keepAwakeController.session?.duration,
+            noBattery: monitor.snapshot.hasNoBattery)   // wave E fix round 1 (review I-2)
     }
 
     /// Build the menu fresh from live state and pop it under the status item. Used by both the
@@ -1335,6 +1343,8 @@ final class LiveScheduleClearing: ScheduleClearing {
 @MainActor
 final class LiveAppResidueRemoving: AppResidueRemoving {
     func removeAppResidue() {
+        // Wave E fix round 1 (review I-3): close the gate FIRST, so no store write can land between the removal and it.
+        AppDefaults.shared.closeWrites()
         UserDefaults.standard.removePersistentDomain(forName: BatteryAppIDs.app)
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
         if let dir = appSupport?.appendingPathComponent("BatteryApp", isDirectory: true) {
@@ -1352,9 +1362,6 @@ final class LiveAppResidueRemoving: AppResidueRemoving {
 struct UninstallSettingsView: View {
     @ObservedObject var coordinator: UninstallCoordinator
     @State private var showConfirm = false
-
-    /// The root-owned helper state dir the residue script removes (needs sudo — not the app's to delete).
-    private var rootStateDir: String { "/Library/Application Support/\(BatteryAppIDs.app)" }
 
     // #29 D-6 F1: no inner ScrollView / minHeight — this view is now a Section inside the General Form
     // (D-4b), which owns scrolling + insets; the removed `.frame(minHeight: 320)` was the ~145pt General
@@ -1378,7 +1385,7 @@ struct UninstallSettingsView: View {
                                             Text(word).font(.caption).foregroundStyle(.secondary)
                                         }
                                     }
-                                    if case .failed(let reason) = step.status {
+                                    if let reason = coordinator.shownReason(for: step) {   // wave E, F9: once
                                         Text(reason).font(.caption).foregroundStyle(.secondary)
                                             .fixedSize(horizontal: false, vertical: true)
                                     }
@@ -1413,12 +1420,38 @@ struct UninstallSettingsView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .confirmationDialog("Uninstall Battery?", isPresented: $showConfirm, titleVisibility: .visible) {
-            Button("Uninstall", role: .destructive) { Task { await coordinator.run() } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Battery will, in order:\n" + coordinator.steps.map { "•  \($0.title)" }.joined(separator: "\n"))
+            // Wave E (VM live test 2026-12-24, F12): a sheet, not a confirmationDialog — the alert's message is one
+            // centred string, so a wrapped bullet ("Restore Energy Mode to Automatic") ran its second line back under
+            // the bullet. Here each bullet is its own row and the title wraps beside it (a hanging indent).
+            .sheet(isPresented: $showConfirm) { confirmSheet }
+    }
+
+    private var confirmSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Uninstall Battery?").font(.headline)
+            Text("Battery will, in order:").font(.callout)
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(coordinator.steps) { step in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("•")
+                        Text(step.title).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .font(.callout)
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { showConfirm = false }
+                    .keyboardShortcut(.cancelAction)
+                Button("Uninstall", role: .destructive) {
+                    showConfirm = false
+                    Task { await coordinator.run() }
+                }
+            }
+            .padding(.top, 4)
         }
+        .padding(20)
+        .frame(width: 300, alignment: .leading)
     }
 
     @ViewBuilder private func stepIcon(_ status: UninstallCoordinator.StepStatus) -> some View {
@@ -1464,8 +1497,14 @@ struct UninstallSettingsView: View {
 
     @ViewBuilder private func completedPanel() -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Ready to remove Battery", systemImage: "checkmark.seal.fill")
-                .foregroundStyle(.green).font(.callout.weight(.semibold))
+            // Wave E (VM live test 2026-12-24, F10): no green headline over a step that failed.
+            if coordinator.completedPartly {
+                Label(UninstallCoordinator.partlyDoneHeadline, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange).font(.callout.weight(.semibold))
+            } else {
+                Label(UninstallCoordinator.completedHeadline, systemImage: "checkmark.seal.fill")
+                    .foregroundStyle(.green).font(.callout.weight(.semibold))
+            }
             if !coordinator.notRestored.isEmpty {
                 // Wave D, R-a: what the "Uninstall anyway" route could not restore, in plain words.
                 VStack(alignment: .leading, spacing: 4) {
@@ -1487,10 +1526,10 @@ struct UninstallSettingsView: View {
                         .font(.system(.caption2, design: .monospaced)).textSelection(.enabled).padding(.leading, 16)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("2.  Remove the helper's state folder (it's owned by root, so it needs your password):")
-                    Text("sudo scripts/uninstall-residue.sh")
+                    // Wave E, F10: a command an installed user can run — no path into the source tree.
+                    Text("2.  \(UninstallCoordinator.helperFolderResidueNotice)")
+                    Text(UninstallCoordinator.helperFolderRemoveCommand)
                         .font(.system(.caption2, design: .monospaced)).textSelection(.enabled).padding(.leading, 16)
-                    Text("— which deletes \(rootStateDir)").padding(.leading, 16)
                 }
                 Text("3.  Delete the Battery shortcuts you created (five “Set…” + one “Get…”) in the Shortcuts app, if you no longer want them — they're your shortcuts, so Battery never touches your library.")
                 Text("4.  Sleep/wake behavior (Power Nap, wake-for-network) keeps its current values — Battery never recorded a baseline to restore. Set it to taste before uninstalling, or afterward in System Settings → Battery (or with pmset).")

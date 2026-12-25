@@ -20,7 +20,7 @@ enum HeroStats {
     /// prefers the OS's own (smoothed) time-to-empty and falls back to the same current/capacity math when
     /// it's still calculating: "Xh Ym left". `amperageMilliamps` is the SMOOTHED signed current (+ into the
     /// pack / − out). When there's genuinely no signal to project from, the honest state word remains
-    /// ("Charging" / "Not charging" / "Not plugged in"). Never "—".
+    /// ("Charging" / "Not charging" / "Not plugged in"). "—" only while the power source itself is unread (wave E).
     ///
     /// SWEEP §2.G (knowledge/12-SWEEP-silent-absence.md, hit 3). This opened with
     /// `let amp = amperageMilliamps ?? 0`, which meant an UNREAD current on the adapter failed the
@@ -30,10 +30,18 @@ enum HeroStats {
     /// zero is a MEANINGFUL value here, so absence must not borrow it. A measured 0 mA still says
     /// "Not charging"; an unread current now falls to the second witness, and if that is unread too it
     /// says "Unknown" — the word `BatteryLifetime.condition` already uses for a key we could not read.
-    static func timeText(onAC: Bool, chargePercent: Int?, limit: Int?,
+    ///
+    /// Wave E (VM live test 2026-12-24, F1): `onAC` is the snapshot's THREE-state source. An unread source is "—",
+    /// never "Not plugged in" — `powerSource == .ac` used to turn `.unknown` into that claim on a Mac drawing from AC.
+    /// F13: on a Mac that positively reads as having no battery (`noBattery`), on AC is "On power" — there is no pack
+    /// to charge or drain, so no projection and no charging word applies.
+    static func timeText(onAC: Bool?, chargePercent: Int?, limit: Int?,
                          amperageMilliamps: Int?, fullChargeCapacity_mAh: Int?,
                          minutesToEmpty: Int?, isCharging: Bool? = nil,
-                         packRising: Bool = false, packInflowMilliamps: Int? = nil) -> String {
+                         packRising: Bool = false, packInflowMilliamps: Int? = nil,
+                         noBattery: Bool = false) -> String {
+        guard let onAC else { return unreadSource }
+        if noBattery { return onAC ? onPowerNoBattery : unreadSource }
         if !onAC {
             // Discharging → time until empty: prefer the OS estimate, else project from charge + draw.
             // "Not plugged in" restates `onAC == false`, which we DID read — a fact, not a fallback.
@@ -80,6 +88,11 @@ enum HeroStats {
         }
         return "Not charging"   // MEASURED: on the adapter, no inflow — held at the limit / idle-inhibit
     }
+
+    /// Wave E, F1: the Time row while the power source is unread.
+    static let unreadSource = "—"
+    /// Wave E, F13: the Time row on a Mac with no battery, drawing from AC.
+    static let onPowerNoBattery = "On power"
 
     /// #POPOVER-TREND: the current the Draw row (and the Energy page Pack row) should show. On AC while the %
     /// is rising, the pack's step-aligned inflow; with no rate yet, a live positive sample; otherwise nil
@@ -134,7 +147,11 @@ enum HeroStats {
     /// 320-pt row. That redundancy is only possible in this one combination, so the suppression is exact.
     static func limitRowText(limit: Int?, chargePercent: Int?, onAC: Bool, isCharging: Bool,
                              isPaused: Bool, readBackDegraded: Bool,
-                             telemetryState: TelemetryChargeState) -> (text: String, holding: Bool) {
+                             telemetryState: TelemetryChargeState,
+                             noBattery: Bool = false) -> (text: String, holding: Bool) {
+        // Wave E fix round 1 (review I-2): no battery, no limit — a custody value carried over (Migration Assistant from
+        // a laptop) is not this Mac's.
+        if noBattery { return (unreadSource, false) }
         let base = limitText(limit: limit, chargePercent: chargePercent, onAC: onAC,
                              isCharging: isCharging, isPaused: isPaused)
         guard readBackDegraded, let v = limit else { return base }
@@ -183,4 +200,29 @@ enum HealthConditionTone: Equatable, Sendable {
     case healthy    // read, and good      → DSColor.healthy
     case neutral    // not readable at all → DSColor.textSecondary
     case attention  // read, and not good  → DSColor.attention
+}
+
+/// Wave E (VM live test 2026-12-24, F4): the Now page's "Today" figures, so an unmeasured day says "—" instead of a
+/// measured-looking zero ("0 m on battery · 0 m on power", "0 Wh out 0 Wh in" after ten minutes awake on AC). A zero
+/// stays only where today's record covers the time and the value really is zero.
+enum NowTodayText {
+    /// "4 h 36 m" / "12 m" / "0 m".
+    static func hm(_ seconds: Int) -> String {
+        let h = seconds / 3600, m = (seconds % 3600) / 60
+        return h > 0 ? "\(h) h \(m) m" : "\(m) m"
+    }
+
+    /// "4 h 36 m on battery · 4 h 40 m on power"; "—" with no awake record today. On a Mac with no battery the
+    /// battery half is dropped — there is no time on battery to count.
+    static func awakeSplit(_ t: HistoryMetrics.TodayAccount?, noBattery: Bool = false) -> String {
+        guard let t, t.awakeRecorded else { return "—" }
+        if noBattery { return "\(hm(t.awakeOnPower_s)) on power" }
+        return "\(hm(t.awakeOnBattery_s)) on battery · \(hm(t.awakeOnPower_s)) on power"
+    }
+
+    /// The two Wh figures ("108", "83"), or nil when no Wh was measured today (the row shows a single "—").
+    static func wh(_ t: HistoryMetrics.TodayAccount?) -> (out: String, in: String)? {
+        guard let t, t.whRecorded else { return nil }
+        return ("\(Int(t.whOut.rounded()))", "\(Int(t.whIn.rounded()))")
+    }
 }

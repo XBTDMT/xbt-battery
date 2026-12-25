@@ -66,11 +66,12 @@ struct DayPage: View {
 
     private var header: some View {
         let s = monitor.snapshot
-        let time = HeroStats.timeText(onAC: s.powerSource == .ac, chargePercent: s.chargePercent,
+        let time = HeroStats.timeText(onAC: s.onAC, chargePercent: s.chargePercent,
                                       limit: limitValue, amperageMilliamps: s.smoothedAmperageMilliamps,
                                       fullChargeCapacity_mAh: s.fullChargeCapacity_mAh,
                                       minutesToEmpty: s.minutesToEmpty, isCharging: s.isCharging,
-                                      packRising: s.packRising, packInflowMilliamps: s.packInflowMilliamps)
+                                      packRising: s.packRising, packInflowMilliamps: s.packInflowMilliamps,
+                                      noBattery: s.hasNoBattery)
         return HStack(alignment: .firstTextBaseline) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(s.chargePercent.map { "\($0)%" } ?? "—")
@@ -327,14 +328,14 @@ struct DayPage: View {
                 .frame(width: Self.colWh, alignment: .trailing).lineLimit(1)
             Text(DayPageModel.avgWText(row.avgW_onBattery))
                 .frame(width: Self.colAvg, alignment: .trailing).lineLimit(1)
-            Text(DayPageModel.awakeText(seconds: row.awakeOnBattery_s))
+            Text(DayPageModel.awakeText(row, noBattery: monitor.snapshot.hasNoBattery))   // wave E, F4
                 .frame(width: Self.colAwake, alignment: .trailing).lineLimit(1)
         }
         .font(.system(size: 10.5).monospacedDigit())
         .foregroundStyle(DSSurface.text2)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(row.isPartial ? "Today" : row.date.formatted(date: .abbreviated, time: .omitted))
-        .accessibilityValue(DayPageModel.rowAXValue(row))
+        .accessibilityValue(DayPageModel.rowAXValue(row, noBattery: monitor.snapshot.hasNoBattery))   // review M-4
     }
 
     /// §14-B11: a row of `RoundedRectangle`s, not a Charts heatmap, so it aligns with the sibling columns.

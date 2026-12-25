@@ -60,6 +60,18 @@ enum RenderFixture: String, CaseIterable {
     /// be read — it's kept as is.", two lines), so the clip gate covers the note at its worst. The two
     /// months (2025-09, 2025-12) hold no fixture hours, so every Health figure is the parity figure.
     case healthHistoryNote = "history-note"
+    /// Wave E (VM live test 2026-12-24, F13; spec 30 §16 "35 · VM · no battery"): a Mac with NO internal battery (a
+    /// desktop, or the VM guest) on AC, a copy outside Applications (the helper off), no battery record, no history
+    /// and no component reading — the unread and absent states the VM showed, on Now, Day, Energy, Health, Devices.
+    ///
+    /// Fix round 1 (review I-2): THIS is the installed desktop — the helper approved, setup granted, a limit carried
+    /// over in custody, and the diagnostics read failing on every poll, as on a real Mac mini. The VM's copy outside
+    /// Applications is `noBatteryUntrusted` (Now only), whose helper banner takes the slot.
+    case noBattery = "no-battery"
+    case noBatteryUntrusted = "no-battery-untrusted"
+    /// Fix round 1: the parity state with NO rules — the sparse Automation page and its one-sentence evening-hold hint
+    /// (wave E, F7), which the no-battery fixture no longer shows (no battery, no hint).
+    case automationSparse = "automation-sparse"
     case selfTest = "selftest"
     /// Public-release images only (`--render-showcase`, `RenderShowcase.swift`) — NOT a gated variant: no
     /// `variants` entry and no `PageGate.expected` row, so `--render-pages` never builds it. The parity state
@@ -78,7 +90,7 @@ enum RenderFixture: String, CaseIterable {
         switch self {
         case .nowWorst, .nowLongLead, .automationWorst, .automationKeepAwake: true
         case .parity, .selfTest, .showcase, .showcasePowered, .poweredOnPower, .poweredOnBattery, .poweredWorst, .poweredWorstNotes, .poweredWorstNotesAdapterOK,
-             .poweredNotesSinglePort, .poweredUnread, .healthHistoryNote, .nowTopUp: false
+             .poweredNotesSinglePort, .poweredUnread, .healthHistoryNote, .nowTopUp, .noBattery, .noBatteryUntrusted, .automationSparse: false
         }
     }
 
@@ -88,6 +100,9 @@ enum RenderFixture: String, CaseIterable {
     }
 
     var isAutomationWorstCase: Bool { self == .automationWorst || self == .automationKeepAwake }
+
+    /// Both no-battery fixtures (wave E): no battery, no record, no history, no rules.
+    var isNoBattery: Bool { self == .noBattery || self == .noBatteryUntrusted }
 }
 
 // MARK: - battery telemetry (BatteryMonitor)
@@ -102,6 +117,18 @@ final class FixturePowerSourceReader: PowerSourceReading {
          kIOPSPowerSourceStateKey: kIOPSBatteryPowerValue, kIOPSTimeToEmptyKey: timeToEmpty]
     }
     func readDiagnosticsProperties() -> [String: Any]? { RenderFixtureLifetime.props }
+    func startLiveUpdates(onChange: @escaping () -> Void) {}
+    func stopLiveUpdates() {}
+}
+
+/// Wave E, F13: a Mac with no internal battery — the live description reads nil (IOPS lists no InternalBattery),
+/// the inventory says so positively and names AC as the providing source, and there is no AppleSmartBattery record.
+final class FixtureNoBatteryReader: PowerSourceReading {
+    func readLiveDescription() -> [String: Any]? { nil }
+    func readPowerSourceInventory() -> PowerSourceInventory? {
+        PowerSourceInventory(hasInternalBattery: false, providingSource: .ac, batteryService: .notFound)
+    }
+    func readDiagnosticsProperties() -> [String: Any]? { nil }
     func startLiveUpdates(onChange: @escaping () -> Void) {}
     func stopLiveUpdates() {}
 }
@@ -146,6 +173,11 @@ final class FixtureLifetimeReader: BatteryLifetimeReading {
     func readDetailed() -> Result<BatteryLifetime, BatteryLifetimeReadFailure> {
         BatteryLifetimeParser.parse(RenderFixtureLifetime.props)
     }
+}
+
+/// Wave E, F13: no AppleSmartBattery service on a Mac with no battery — the lifetime read fails, it is not zero.
+final class FixtureNoBatteryLifetimeReader: BatteryLifetimeReading {
+    func readDetailed() -> Result<BatteryLifetime, BatteryLifetimeReadFailure> { .failure(.noBatteryService) }
 }
 
 final class FixtureAdapterReader: PowerAdapterReading {
@@ -212,7 +244,26 @@ final class FixtureScheduleStore: ScheduleStoring, @unchecked Sendable {
                    ChargeRule(id: ruleIDs[3], hour: 22, minute: 0, limit: 80)]
         return c
     }()
-    func loadConfig() -> ChargeScheduleConfig { Self.config }
+    /// Wave E fix round 2 (review-E-fix1 I-2r): the no-battery desktop carries ONE saved rule over (Migration
+    /// Assistant, or a rule made under an earlier build): 22:00 → 85 %, on. Against the custody 80 % it makes the
+    /// page offer Resume (85% now) — both the rule row and Resume must show disabled with the reason.
+    static let carriedOverConfig: ChargeScheduleConfig = {
+        var c = ChargeScheduleConfig()
+        c.enabled = true
+        c.rules = [ChargeRule(id: ruleIDs[3], hour: 22, minute: 0, limit: 85)]
+        return c
+    }()
+    enum Contents { case full, empty, carriedOver }
+    /// Wave E, F7: `automation-sparse` has no rules — the sparse state with the hint.
+    let contents: Contents
+    init(_ contents: Contents = .full) { self.contents = contents }
+    func loadConfig() -> ChargeScheduleConfig {
+        switch contents {
+        case .full: Self.config
+        case .empty: ChargeScheduleConfig()
+        case .carriedOver: Self.carriedOverConfig
+        }
+    }
     func saveConfig(_ c: ChargeScheduleConfig) {}
     func loadFired() -> Set<FiredOccurrence> {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
@@ -303,6 +354,11 @@ struct FixtureComponentPowerSampler: ComponentPowerSampling {
     func sampleEnergyDeltas(intervalSeconds: Double) -> [RawRailDelta]? {
         [RawRailDelta(name: "GPU Energy", unit: "mJ", deltaValue: Int64(4.2 * intervalSeconds * 1000))]
     }
+}
+
+/// Wave E, F13: a Mac whose IOReport gives no GPU rail (the VM) — every window returns no value.
+struct FixtureNoComponentPowerSampler: ComponentPowerSampling {
+    func sampleEnergyDeltas(intervalSeconds: Double) -> [RawRailDelta]? { nil }
 }
 
 // MARK: - privileged seams (never reached: no helper, no XPC)

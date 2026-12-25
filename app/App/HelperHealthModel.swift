@@ -207,15 +207,49 @@ enum HelperHealthCopy {
         }
     }
 
+    /// Wave E (VM live test 2026-12-24, F6): the popover banner's two-line form of `note(for:)` for an UNREACHABLE helper —
+    /// the Settings sentences run to three lines and more. The hover and Settings keep the full note.
+    static func bannerText(for verdict: HelperHealthVerdict) -> String {
+        switch verdict {
+        case .registrationProblem(let state): return state.bannerText
+        case .unreachableStale, .stale:       return "Energy helper isn’t responding — it’s out of date. Restart it."
+        case .unreachable:                    return "Energy helper isn’t responding — Battery tries again next time."
+        case .responding, .notYetContacted:   return note(for: verdict, lastReply: nil).text
+        }
+    }
+
     /// What the app OBSERVED, under the verdict — the two timestamps the staleness call was made from,
     /// so the claim is checkable rather than asserted. Nil when there is nothing whole to say: half a
     /// comparison is the kind of line that makes a reader distrust the other half.
-    static func daemonDetail(_ image: HelperDaemonImage, formatted: (Date) -> String) -> String? {
+    ///
+    /// Wave E (VM live test 2026-12-24, F8): with no helper process running, the line follows the REGISTRATION. "macOS
+    /// starts it on the next request" is true only of an approved helper; one never approved, or a copy that is not the
+    /// installed one, is never started — so it says what would start it instead.
+    static func daemonDetail(_ image: HelperDaemonImage, registration: HelperUIState = .enabled,
+                             formatted: (Date) -> String) -> String? {
         guard let built = image.bundledBuiltAt else { return nil }
-        guard let started = image.daemonStartedAt else {
-            return "No helper process is running right now — macOS starts it on the next request."
-        }
+        guard let started = image.daemonStartedAt else { return notRunningDetail(registration) }
         return "Running helper started \(formatted(started)); this app’s helper was built \(formatted(built))."
+    }
+
+    /// Wave E, F8: the no-process line for each registration state.
+    static func notRunningDetail(_ registration: HelperUIState) -> String {
+        switch registration {
+        case .enabled:
+            return "No helper process is running right now — macOS starts it on the next request."
+        case .requiresApproval:
+            return "No helper process is running — it starts once you allow Battery in System Settings → General → Login Items & Extensions."
+        case .notRegistered:
+            return "No helper process is running — it isn’t registered yet, so macOS won’t start it."
+        case .notFound:
+            return "No helper process is running — this copy of Battery has no helper to start."
+        case .needsManualReset:
+            return "No helper process is running — macOS won’t start it until you restart your Mac."
+        case .signatureMismatch:
+            return "No helper process is running — macOS won’t start this copy’s helper. Reinstall Battery."
+        case .untrustedLocation:
+            return "No helper process is running — this copy can’t start it. Open Battery from Applications."
+        }
     }
 }
 

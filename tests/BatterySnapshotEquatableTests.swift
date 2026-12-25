@@ -42,7 +42,8 @@ final class BatterySnapshotEquatableTests: XCTestCase {
             energyMode: .low,
             perSourceMode: .init(battery: .low, charger: .high),
             packRising: true,
-            packInflowMilliamps: 3120)
+            packInflowMilliamps: 3120,
+            batteryPresence: .present)
     }
 
     /// THE FIELD LIST. Adding a stored property to `BatterySnapshot` fails here, on purpose.
@@ -56,6 +57,9 @@ final class BatterySnapshotEquatableTests: XCTestCase {
         // slope that moves only when a step enters or leaves `PackInflowEstimator`'s window — both on the
         // ~50 s gauge cadence, never per read, so A9's dedup still holds between steps.
         "packRising", "packInflowMilliamps",
+        // Wave E (VM live test 2026-12-24, F13): a VALUE — present / absent / unread, read once per refresh; it
+        // moves only when the Mac's battery inventory changes, so A9's dedup holds.
+        "batteryPresence",
     ]
 
     func testSnapshotFieldListIsPinned() {
@@ -116,6 +120,7 @@ final class BatterySnapshotEquatableTests: XCTestCase {
             ("perSourceMode",             { $0.perSourceMode = .init(battery: .high, charger: .high) }),
             ("packRising",                { $0.packRising = false }),
             ("packInflowMilliamps",       { $0.packInflowMilliamps = 3121 }),
+            ("batteryPresence",           { $0.batteryPresence = .absent }),
         ]
 
         XCTAssertEqual(mutations.count, Self.pinnedFields.count,

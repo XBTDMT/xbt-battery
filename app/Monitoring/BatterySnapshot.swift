@@ -40,6 +40,10 @@ struct BatterySnapshot: Equatable {
     /// While `packRising`: the net mAh/h the pack is gaining, from `PackInflowEstimator`. nil otherwise, and
     /// nil for the first ~2 gauge steps of a rise (not enough step-aligned history to quote a rate).
     var packInflowMilliamps: Int?
+    /// Wave E (VM live test 2026-12-24, F13): whether this Mac has an internal battery, as READ. `.absent` only when
+    /// the power-source read succeeded and listed no internal battery (a desktop, or a VM) — never inferred from a
+    /// failed read, which stays `.unread`. Additive, DEFAULT `.unread`.
+    var batteryPresence: BatteryPresence = .unread
 
     /// First-launch placeholder (all nil / defaults).
     static let empty = BatterySnapshot()
@@ -77,6 +81,20 @@ extension BatterySnapshot {
         return diagnosticsDidRead ? .unsupportedByOS : .notYetRead
     }
 
+    /// Wave E, F13: the three states of "does this Mac have a battery". Absence is its own state, read positively.
+    enum BatteryPresence: Equatable, Sendable {
+        /// The internal battery was read.
+        case present
+        /// The power-source list read whole and has no internal battery, AND the IORegistry lookup ran and found no
+        /// `AppleSmartBattery` service (fix round 2: a lookup that failed is not this). Never after a battery was read.
+        case absent
+        /// Nothing has been read yet, or the read failed.
+        case unread
+    }
+
+    /// Wave E, F13: true only on a Mac that positively reads as having no internal battery.
+    var hasNoBattery: Bool { batteryPresence == .absent }
+
     /// QA round 1, T3: on AC as a three-state. nil when the power source was not read — an unread
     /// source is neither "plugged in" nor "on battery" (`powerSource == .ac` made it "on battery").
     var onAC: Bool? {
@@ -100,6 +118,27 @@ struct LiveTelemetry {
     var powerSource: PowerSource
     var minutesToFull: Int?
     var minutesToEmpty: Int?
+}
+
+/// Wave E, F13: the power-source LIST as read — which sources exist and which one the Mac runs from. Read only
+/// when the internal-battery description is missing, to tell "no battery" from "the read failed".
+struct PowerSourceInventory: Equatable, Sendable {
+    /// The list holds an internal battery.
+    var hasInternalBattery: Bool
+    /// `IOPSGetProvidingPowerSourceType`: the source the Mac is drawing from (`.unknown` for a UPS or an unread type).
+    var providingSource: PowerSource
+    /// Wave E fix round 1 (review I-1): whether an `AppleSmartBattery` IORegistry service exists. A laptop keeps its
+    /// service even while its IOPS list reads empty (early at boot, around wake), so "absent" needs both to say no.
+    /// Fix round 2 (review m-2): three-state — a lookup that FAILED is not "no service".
+    var batteryService: BatteryServiceLookup
+}
+
+/// Fix round 2 (review-E-fix1 m-2, "absence is not a fact"): the IORegistry lookup for `AppleSmartBattery`.
+/// `.notFound` means the lookup ran and matched nothing; `.failed` means it could not run, which says nothing.
+enum BatteryServiceLookup: Equatable, Sendable {
+    case found
+    case notFound
+    case failed
 }
 
 /// `AppleSmartBattery` diagnostics result (health/cycles/temp/voltage/amperage/capacities).
@@ -162,6 +201,16 @@ enum BatteryTelemetryParser {
 
         return LiveTelemetry(chargePercent: charge, isCharging: isCharging, powerSource: powerSource,
                              minutesToFull: toFull, minutesToEmpty: toEmpty)
+    }
+
+    /// Wave E, F13: `IOPSGetProvidingPowerSourceType`'s answer. A UPS is neither the wall nor an internal battery,
+    /// so it stays unknown, like anything unread.
+    static func providingSource(_ type: String?) -> PowerSource {
+        switch type {
+        case kIOPSACPowerValue:      return .ac
+        case kIOPSBatteryPowerValue: return .battery
+        default:                     return .unknown
+        }
     }
 
     /// Parse an `AppleSmartBattery` property dict. (decision #13 health + #14 units; R-06.)

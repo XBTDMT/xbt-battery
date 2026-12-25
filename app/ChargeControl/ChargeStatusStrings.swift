@@ -255,4 +255,7 @@ enum ChargeControlStatusStrings {
     static let readbackOff = "Read-back off"
     static let readbackOffDetail = "The limit shown is the value the app last set — changes made outside the app can’t be seen here."
     static let checking = "Checking…"
+    // Wave E fix round 1 (review I-2): a Mac that positively has no battery — charge control cannot exist, so no setup.
+    static let noBattery = "Not available"
+    static let noBatteryDetail = "This Mac has no battery, so there is no charge limit to control."
 }

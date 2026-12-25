@@ -180,7 +180,7 @@ final class AutoEnergyModeRunner: ObservableObject {
 
     init(setter: AutoEnergyModeSetting,
          conditions: @escaping @MainActor () -> AutoEnergyConditions,
-         defaults: UserDefaults = .standard,
+         defaults: UserDefaults = AppDefaults.shared,
          enabledKey: String = "autoEnergyModeEnabled",
          highEnabledKey: String = "autoEnergyHighWhenPluggedEnabled") {
         self.setter = setter

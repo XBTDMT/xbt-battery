@@ -1,4 +1,5 @@
 import Foundation
+import Shared   // BatteryAppIDs (the helper's state folder name)
 
 // 5.5 Cut 2 — the ordered uninstall teardown (app-side only). The privileged helper is SMC-DEAD /
 // Process-only, so "clean uninstall" is: RESTORE the three things the app can change from their
@@ -142,6 +143,27 @@ final class UninstallCoordinator: ObservableObject {
     static let repeatingScheduleResidueNotice =
         "Check for a repeating sleep/wake schedule. Battery's schedule is programmed into pmset, which has one machine-wide slot and no System Settings page — if Battery is removed without this uninstall running, the schedule keeps waking or sleeping your Mac and nothing will show it to you. Run \(repeatingScheduleInspectCommand); if a repeating event is listed and you don't want it, clear it with:"
 
+    // Wave E (VM live test 2026-12-24, F10): the per-step failures in plain words (the system text goes to the log).
+    static let helperUnregisterFailedReason = "Battery couldn’t unregister its energy helper. Removing the app stops the helper from running, but it doesn’t undo settings — finish the steps below."
+    static let loginItemRemoveFailedReason = "Battery couldn’t remove its login item. After you delete Battery, check System Settings → General → Login Items & Extensions and remove it there if it’s still listed."
+
+    // Wave E, F10: the finished panel's headline — green only when every step finished or had nothing to do.
+    static let completedHeadline = "Ready to remove Battery"
+    static let partlyDoneHeadline = "Partly done — a few steps need you"
+
+    /// Wave E, F10: true when the run reached the panel with a step failed, or with something "Uninstall anyway" could
+    /// not restore — the panel then has no green headline.
+    var completedPartly: Bool {
+        guard terminal == .completed else { return false }
+        return !notRestored.isEmpty
+            || steps.contains { if case .failed = $0.status { return true } else { return false } }
+    }
+
+    // Wave E, F10: the by-hand helper-folder step, in words an installed user can follow (no repo script path).
+    static let rootStateDirectory = "/Library/Application Support/\(BatteryAppIDs.app)"
+    static let helperFolderResidueNotice = "Remove the helper’s settings folder. macOS keeps it in a system folder that needs your password, so in Terminal run:"
+    static var helperFolderRemoveCommand: String { "sudo rm -rf \"\(rootStateDirectory)\"" }
+
     @Published private(set) var steps: [Step]
     @Published private(set) var terminal: Terminal = .notStarted
     /// What the run could NOT restore, in plain words, for the completed panel (QA round 1, wave D, R-a). Empty on
@@ -166,6 +188,10 @@ final class UninstallCoordinator: ObservableObject {
     private let loginItem: any LoginItemServicing
     private let residue: any AppResidueRemoving
     private let helper: any HelperPreflighting
+    /// Wave E, F9: the app's registration verdict (`HelperHealthModel.registration`); nil when unknown.
+    private let helperState: @MainActor () -> HelperUIState?
+    /// Wave E, F10: where the technical error text goes (the screen gets plain words).
+    private let log: (String) -> Void
 
     init(automation: any AutomationQuiescing,
          limit: any LimitRestoring,
@@ -175,8 +201,12 @@ final class UninstallCoordinator: ObservableObject {
          legacyDaemon: any DaemonService,
          loginItem: any LoginItemServicing,
          residue: any AppResidueRemoving,
-         helper: any HelperPreflighting) {
+         helper: any HelperPreflighting,
+         helperState: @escaping @MainActor () -> HelperUIState? = { nil },
+         log: @escaping (String) -> Void = { NSLog("battery_app: uninstall: %@", $0) }) {
         self.helper = helper
+        self.helperState = helperState
+        self.log = log
         self.automation = automation
         self.limit = limit
         self.energy = energy
@@ -210,12 +240,40 @@ final class UninstallCoordinator: ObservableObject {
     // QA round 1, U2 — copy ruled by the owner 2026-12-24 ("Take all recommendations").
     static let helperNotEnabledReason = "Battery’s energy helper isn’t turned on, so Energy Mode and the sleep/wake schedule can’t be restored. Nothing was changed. Allow Battery in System Settings → General → Login Items & Extensions, then try again."
     static let helperNotAnsweringReason = "Battery’s energy helper isn’t answering, so Energy Mode and the sleep/wake schedule can’t be restored. Nothing was changed. Quit and reopen Battery, then try again."
+    // Wave E (VM live test 2026-12-24, F9): the stop names the ACTUAL cause. A copy that is not the installed one never
+    // runs its helper, so "Allow Battery in Login Items" cannot help it; nor can it help a copy whose helper is not
+    // signed to run, or a stuck registration.
+    static let helperUntrustedCopyReason = "This isn’t the installed copy of Battery, so its energy helper is off and Energy Mode and the sleep/wake schedule can’t be restored. Nothing was changed. Open Battery from Applications and uninstall from there."
+    static let helperSignatureReason = "This copy of Battery can’t run its energy helper, so Energy Mode and the sleep/wake schedule can’t be restored. Nothing was changed. Reinstall Battery, then try again."
+    static let helperStuckReason = "Battery’s energy helper is stuck, so Energy Mode and the sleep/wake schedule can’t be restored. Nothing was changed. Restart your Mac, open Battery again, then try again."
+
+    /// Every reason the helper preflight can stop on — each one changed nothing, so each offers "Uninstall anyway".
+    static let helperPreflightReasons: Set<String> = [helperNotEnabledReason, helperNotAnsweringReason,
+                                                      helperUntrustedCopyReason, helperSignatureReason,
+                                                      helperStuckReason]
+
+    /// Wave E, F9: the stop for a helper that is not enabled, by the app's registration verdict (nil = unknown →
+    /// the approval route, as before).
+    static func notEnabledReason(for state: HelperUIState?) -> String {
+        switch state {
+        case .untrustedLocation?: return helperUntrustedCopyReason
+        case .signatureMismatch?: return helperSignatureReason
+        case .needsManualReset?:  return helperStuckReason
+        case .enabled?, .requiresApproval?, .notRegistered?, .notFound?, nil: return helperNotEnabledReason
+        }
+    }
 
     /// The helper must be enabled AND answer before anything is set. Returns the abort reason, or nil.
     /// The abort is filed on step 2, the first step that needs the helper; step 1 stays pending because
     /// nothing was set.
     private func helperPreflightProblem() async -> String? {
-        guard primaryDaemon.statusValue == .enabled else { return Self.helperNotEnabledReason }
+        // Wave E, F9: a copy the app knows cannot run its helper says why, even if a registration from another
+        // copy reads enabled — that copy's helper is not this one's to drive.
+        let state = helperState()
+        if let state, [.untrustedLocation, .signatureMismatch, .needsManualReset].contains(state) {
+            return Self.notEnabledReason(for: state)
+        }
+        guard primaryDaemon.statusValue == .enabled else { return Self.notEnabledReason(for: state) }
         guard await helper.helperAnswers() else { return Self.helperNotAnsweringReason }
         return nil
     }
@@ -224,7 +282,7 @@ final class UninstallCoordinator: ObservableObject {
     /// `runAnyway()` as an explicit second click. Any other stop — a restore that failed — offers nothing.
     var canUninstallAnyway: Bool {
         guard case .aborted(step: 2, let reason) = terminal else { return false }
-        return reason == Self.helperNotEnabledReason || reason == Self.helperNotAnsweringReason
+        return Self.helperPreflightReasons.contains(reason)
     }
 
     /// Fix round 1 (review I-1): every stop says "then try again", and nothing was torn down — the panel offers
@@ -232,6 +290,14 @@ final class UninstallCoordinator: ObservableObject {
     var canTryAgain: Bool {
         if case .aborted = terminal { return true }
         return false
+    }
+
+    /// Wave E (VM live test 2026-12-24, F9): the reason shown UNDER a step. The step that stopped the run carries the
+    /// same sentence the stop panel shows, so it is left to the panel — the paragraph appears once, not twice.
+    func shownReason(for step: Step) -> String? {
+        guard case .failed(let reason) = step.status else { return nil }
+        if case .aborted(step: step.id, reason: reason) = terminal { return nil }
+        return reason
     }
 
     /// Back to the start after a stop (see `canTryAgain`); a no-op otherwise.
@@ -363,23 +429,39 @@ final class UninstallCoordinator: ObservableObject {
         //    undo settings — that is exactly why steps 1–3 run first and why the completion checklist
         //    exists.
         set(4, .running)
+        // Fix round 1 (review M-1): a helper that was never registered has nothing to unregister — "skipped", as
+        // step 5 does for the login item. `.requiresApproval` IS registered and is still unregistered.
+        let primaryRegistered = ![DaemonServiceStatus.notRegistered, .notFound].contains(primaryDaemon.statusValue)
         var primaryError: Error?
-        do { try primaryDaemon.unregister() } catch { primaryError = error }
+        if primaryRegistered {
+            do { try primaryDaemon.unregister() } catch { primaryError = error }
+        }
         try? legacyDaemon.unregister()
-        if let primaryError {
-            set(4, .failed("The energy helper couldn’t be unregistered automatically (\(primaryError.localizedDescription)). Removing the app stops the helper from running, but it doesn’t undo settings — finish the notes below."))
+        if !primaryRegistered {
+            set(4, .skipped)
+        } else if let primaryError {
+            // Wave E, F10: plain words on screen; the system's own text goes to the log.
+            log("unregistering the energy helper failed: \(primaryError.localizedDescription)")
+            set(4, .failed(Self.helperUnregisterFailedReason))
         } else {
             set(4, .done)
         }
 
         // 5. LOGIN-ITEM UNREGISTER. A not-registered state is not an error (the seam models it as a
         //    status, never a throw). A genuine failure is recorded but does NOT abort.
+        // Wave E, F10: launch at login that was never on has nothing to remove — "skipped", not a failure (the VM's
+        // never-registered item threw "Operation not permitted" and showed ⚠).
         set(5, .running)
-        do {
-            try loginItem.unregister()
-            set(5, .done)
-        } catch {
-            set(5, .failed("The login item couldn’t be removed automatically (\(error.localizedDescription))."))
+        if [.notRegistered, .notFound].contains(loginItem.status) {
+            set(5, .skipped)
+        } else {
+            do {
+                try loginItem.unregister()
+                set(5, .done)
+            } catch {
+                log("removing the login item failed: \(error.localizedDescription)")
+                set(5, .failed(Self.loginItemRemoveFailedReason))
+            }
         }
 
         // 6. APP-DOMAIN RESIDUE — prefs + the app's own user-Library dir (never the root state dir).

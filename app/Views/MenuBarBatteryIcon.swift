@@ -270,6 +270,36 @@ enum MenuBarBatteryIcon {
     /// four candidates (B amber #ffb340, C tangerine #ff7a1a, D burnt #f0641e).
     static let shortfallBoltColor: NSColor = .systemOrange
 
+    /// Wave E (VM live test 2026-12-24, F2): the glyph while the charge is unknown — the battery's own outline and
+    /// nub, DASHED, with no fill. The SF Symbol `battery.100` it replaces drew a FULL battery beside the "…", a
+    /// charge the app never read; an empty solid outline would read as 0 %. The dashes say "no reading". Template, so
+    /// it tints with the menu bar.
+    static let placeholderDash: [CGFloat] = [1.6, 1.4]
+
+    static func placeholderImage(size: NSSize = canvasSize) -> NSImage {
+        let image = NSImage(size: size, flipped: false) { _ in
+            let W = size.width, H = size.height
+            let stroke = G.stroke * H
+            let body = NSRect(x: G.bodyX * W, y: G.bodyTopPad * H, width: G.bodyW * W, height: G.bodyH * H)
+            let outerR = G.outerRadius * body.height
+            NSColor.black.setStroke()
+            let outline = NSBezierPath(roundedRect: body.insetBy(dx: stroke / 2, dy: stroke / 2),
+                                       xRadius: outerR, yRadius: outerR)
+            outline.lineWidth = stroke
+            outline.setLineDash(placeholderDash, count: placeholderDash.count, phase: 0)
+            outline.stroke()
+            NSColor.black.setFill()
+            let nubW = G.nubW * W, nubH = G.nubH * body.height
+            NSBezierPath(roundedRect: NSRect(x: body.maxX + G.nubGap * W, y: body.midY - nubH / 2,
+                                             width: nubW, height: nubH),
+                         xRadius: nubW * 0.4, yRadius: nubW * 0.4).fill()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "Battery, charge unknown"
+        return image
+    }
+
     /// The fill rectangle to draw inside `inner`: the HONEST SoC bar (width = inner.width × socFraction).
     /// Note 3: the bolt NO LONGER backs the fill — it is split-drawn in `draw()` (knockout over the fill,
     /// positive over the empty body) so it reads at any fill level, which lets the fill stay honest while

@@ -64,10 +64,10 @@ extension TopUpStoring {
 struct UserDefaultsTopUpStore: TopUpStoring {
     private static let key = "topUp.active.v1"
 
-    /// Test seam ONLY — a named suite. `nil` = `UserDefaults.standard`, the production path.
+    /// Test seam ONLY — a named suite. `nil` = `AppDefaults.shared` (the app domain, write-gated), the production path.
     private let suiteName: String?
     private var defaults: UserDefaults {
-        guard let suiteName, let d = UserDefaults(suiteName: suiteName) else { return .standard }
+        guard let suiteName, let d = UserDefaults(suiteName: suiteName) else { return AppDefaults.shared }
         return d
     }
     init(suiteName: String? = nil) { self.suiteName = suiteName }

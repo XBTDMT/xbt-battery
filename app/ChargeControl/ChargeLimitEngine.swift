@@ -111,10 +111,10 @@ struct UserDefaultsLastSetCustodyStore: LastSetCustodyStoring {
     private static let key = "chargeLimit.lastSetCustody.v1"
 
     /// Test seam ONLY — a named suite so the real decoder can be driven over real bytes. `nil` =
-    /// `UserDefaults.standard`, the production path.
+    /// `AppDefaults.shared` (the app domain, write-gated), the production path.
     private let suiteName: String?
     private var defaults: UserDefaults {
-        guard let suiteName, let d = UserDefaults(suiteName: suiteName) else { return .standard }
+        guard let suiteName, let d = UserDefaults(suiteName: suiteName) else { return AppDefaults.shared }
         return d
     }
     init(suiteName: String? = nil) { self.suiteName = suiteName }

@@ -114,9 +114,14 @@ enum EnergyPageModel {
     /// The component-rail rows. Exactly ONE live rail → that rail with "· modeled · only live rail"
     /// (the mock's GPU line). Several → one row per rail, each "· modeled". None → a "GPU" row that
     /// says which empty it is: "measuring…" before the first sample pair, "no live rail" after.
-    static func railRows(_ rails: [PowerRailReading], hasProbed: Bool) -> [KVRow] {
+    ///
+    /// Wave E (VM live test 2026-12-24, F5): a sample window that passed with NO reading (IOReport unavailable — a VM, or
+    /// a macOS without the group) is "· not available", not "measuring…" forever. `hasAttempted` = at least one sample
+    /// window has ended, whatever it returned.
+    static func railRows(_ rails: [PowerRailReading], hasProbed: Bool, hasAttempted: Bool = false) -> [KVRow] {
         if rails.isEmpty {
-            return [KVRow(key: "GPU", value: "—", faint: hasProbed ? "· no live rail" : "· measuring…")]
+            let faint = hasProbed ? "· no live rail" : (hasAttempted ? railNotAvailable : "· measuring…")
+            return [KVRow(key: "GPU", value: "—", faint: faint)]
         }
         if rails.count == 1, let r = rails.first {
             return [KVRow(key: railLabel(r.name), value: String(format: "%.1f W", r.watts),
@@ -138,10 +143,15 @@ enum EnergyPageModel {
                 if let rung = last.rungVoltageText { text += ", \(rung)" }
             }
             return KVRow(key: "Adapter", value: text, faint: nil, valueIsFaint: true)
-        case .unavailable(let why):
-            return KVRow(key: "Adapter", value: "—", faint: "· \(why)")
+        case .unavailable:
+            // Wave E, F5: plain words on screen ("Couldn't read the power adapter."); the technical reason stays in
+            // the state and in the reader's log line.
+            return KVRow(key: "Adapter", value: "—", faint: state.shownReason.map { "· \($0)" })
         }
     }
+
+    /// Wave E, F5: the rail row once a sample window passed with no reading at all.
+    static let railNotAvailable = "· not available"
 
     // MARK: - Keeping the Mac awake
 

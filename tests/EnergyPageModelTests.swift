@@ -158,7 +158,7 @@ final class EnergyPageModelTests: XCTestCase {
         XCTAssertEqual(EnergyPageModel.adapterRow(state: .noAdapter, last: nil).value, "not connected")
         let failed = EnergyPageModel.adapterRow(state: .unavailable("why"), last: last)
         XCTAssertEqual(failed.value, "—")
-        XCTAssertEqual(failed.faint, "· why")
+        XCTAssertEqual(failed.faint, "· Couldn't read the power adapter.")   // wave E, F5: plain words
     }
 
     // MARK: Keeping the Mac awake

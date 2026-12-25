@@ -122,7 +122,7 @@ struct NotificationSettingsView: View {
     @ObservedObject var model: NotificationSettingsModel
     /// 31 §2.2 (T9, Q2): its own key, always visible, independent of the notifications master switch — the
     /// notice is an on-screen HUD, not a notification.
-    @AppStorage(DeviceNoticeSetting.key) private var deviceNoticeOn = DeviceNoticeSetting.defaultOn
+    @AppStorage(DeviceNoticeSetting.key, store: AppDefaults.shared) private var deviceNoticeOn = DeviceNoticeSetting.defaultOn
 
     var body: some View {
         Form {

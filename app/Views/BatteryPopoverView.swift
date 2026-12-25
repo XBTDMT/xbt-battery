@@ -248,11 +248,12 @@ struct BatteryPopoverView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(s.chargePercent.map { "\($0) percent" } ?? "Charge unknown")
             VStack(spacing: 0) {
-                nowStatRow("Time", HeroStats.timeText(onAC: s.powerSource == .ac, chargePercent: s.chargePercent,
+                nowStatRow("Time", HeroStats.timeText(onAC: s.onAC, chargePercent: s.chargePercent,
                                                        limit: heroLimitValue, amperageMilliamps: s.smoothedAmperageMilliamps,
                                                        fullChargeCapacity_mAh: s.fullChargeCapacity_mAh,
                                                        minutesToEmpty: s.minutesToEmpty, isCharging: s.isCharging,
-                                                       packRising: s.packRising, packInflowMilliamps: s.packInflowMilliamps))
+                                                       packRising: s.packRising, packInflowMilliamps: s.packInflowMilliamps,
+                                                       noBattery: s.hasNoBattery))
                 Divider()
                 nowStatRow("Draw", nowDrawText(s))
                 Divider()
@@ -291,6 +292,7 @@ struct BatteryPopoverView: View {
     /// The Limit row + schedule provenance (C5): "80% · as set · next 07:30→100". Overflow order (§14-U13):
     /// the provenance is dropped first (the row is single-line, tail-truncated), custody second.
     private func nowLimitText(_ base: String) -> String {
+        guard !monitor.snapshot.hasNoBattery else { return base }   // review I-2: "—", no schedule provenance
         guard let next = ChargeSchedule.upcomingLine(now: clockNow, calendar: .current, config: schedule.config) else { return base }
         let f = DateFormatter(); f.dateFormat = "HH:mm"
         return "\(base) · next \(f.string(from: next.date))→\(next.rule.limit)"
@@ -304,7 +306,7 @@ struct BatteryPopoverView: View {
             (Text("Today").foregroundStyle(DSSurface.text2) + Text(" · while awake").foregroundStyle(DSSurface.text3))
                 .font(.system(size: 11))
             Spacer(minLength: 4)
-            Text(nowToday.map { "\(Self.hm($0.awakeOnBattery_s)) on battery · \(Self.hm($0.awakeOnPower_s)) on power" } ?? "—")
+            Text(NowTodayText.awakeSplit(nowToday, noBattery: monitor.snapshot.hasNoBattery))   // wave E, F4
                 .font(.system(size: 11).monospacedDigit()).foregroundStyle(DSSurface.text2).lineLimit(1)
                 .layoutPriority(1)
         }
@@ -314,10 +316,10 @@ struct BatteryPopoverView: View {
     /// "108 Wh out · 83 Wh in" | "low 1% at 06:52" (mock .rowsm padding 3px 0 10px, 11 px).
     private var nowWhRow: some View {
         HStack(alignment: .firstTextBaseline) {
-            if let t = nowToday {
-                (Text("\(Int(t.whOut.rounded())) Wh").fontWeight(.semibold).foregroundStyle(DSSurface.text)
+            if let wh = NowTodayText.wh(nowToday) {   // wave E, F4: nil when no Wh was measured → "—"
+                (Text("\(wh.out) Wh").fontWeight(.semibold).foregroundStyle(DSSurface.text)
                  + Text(" out   ").foregroundStyle(DSSurface.text2)
-                 + Text("\(Int(t.whIn.rounded())) Wh").fontWeight(.semibold).foregroundStyle(DSSurface.text)
+                 + Text("\(wh.in) Wh").fontWeight(.semibold).foregroundStyle(DSSurface.text)
                  + Text(" in").foregroundStyle(DSSurface.text2))
                     .font(.system(size: 11).monospacedDigit())
             } else {
@@ -376,12 +378,6 @@ struct BatteryPopoverView: View {
         }
     }
 
-    /// "4 h 36 m" / "12 m" / "0 m"
-    private static func hm(_ seconds: Int) -> String {
-        let h = seconds / 3600, m = (seconds % 3600) / 60
-        return h > 0 ? "\(h) h \(m) m" : "\(m) m"
-    }
-
     // who spent it: five real app icons + a share strip (share = energy / Σ readable, §14-D7)
 
     private var whoSpentItCaption: String {
@@ -412,7 +408,14 @@ struct BatteryPopoverView: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 if rows.isEmpty {
-                    Text(energySource.isRefreshing || sustained.isRefreshing ? "Sampling…" : "No apps drew measurable power in the sample")
+                    // Wave E, F3 (fix round 1, M-2): a list that cannot measure says so — never "nothing drew power". The
+                    // strip is the helper-free snapshot, so its cause is the snapshot's own outcome, not the helper.
+                    Text(PowerDrawersModel.emptyListText(
+                        sampling: energySource.isRefreshing,
+                        cannotMeasure: PowerDrawersModel.snapshotCannotMeasure(
+                            lastFetch: energySource.lastFetch, totalMillijoules: energySource.totalMillijoules),
+                        sampled: energySource.lastFetch != nil,
+                        nothing: PowerDrawersModel.nowNothingText))
                         .font(.system(size: 11)).foregroundStyle(DSSurface.text3)
                 }
                 ForEach(rows) { row in
@@ -473,24 +476,28 @@ struct BatteryPopoverView: View {
     @ViewBuilder private var nowControlsCard: some View {
         let s = monitor.snapshot
         let source: EnergySource = (s.powerSource == .ac) ? .charger : .battery
+        // Wave E (VM live test 2026-12-24, F13): on a Mac that positively reads as having no battery the limit strip,
+        // Pause and Top up cannot do anything, so they show disabled and the notes line says why. Energy Mode and
+        // Keep awake stay usable. A failed read on a laptop is `.unread`, not this — today's behaviour.
+        let noBattery = s.hasNoBattery
         VStack(alignment: .leading, spacing: 11) {
             VStack(alignment: .leading, spacing: 8) {   // mock 35 §3 B: the progress line sits 8 pt under the strip
                 HStack(spacing: 10) {
                     DSStrip(selection: limitSelectionBinding,
                             pairs: ChargeShortcuts.validLimitValues.map { ($0, "\($0)") },
-                            isEnabled: chargeLimitSupported && !engine.commandInFlight)
+                            isEnabled: chargeLimitSupported && !engine.commandInFlight && !noBattery)
                     DSTextAction(title: engine.isPaused ? "Resume" : "Pause") {
                         Task { _ = engine.isPaused ? await engine.resume() : await engine.pause() }
                     }
                     .fixedSize()
-                    .disabled(topUp.isInProgress)   // the engine refuses Pause while a Top Up is active
+                    .disabled(topUp.isInProgress || noBattery)   // the engine refuses Pause while a Top Up is active
                     .help(topUp.isInProgress ? ChargeStatusStrings.pauseBlockedByTopUpHint(canCancel: topUp.canCancel) : "")
                     .accessibilityHint(topUp.isInProgress
                         ? ChargeStatusStrings.pauseBlockedByTopUpHint(canCancel: topUp.canCancel) : "")
                     if !topUp.isInProgress {
                         DSTextAction(title: "Top up") { Task { await topUp.topUp() } }
                             .fixedSize()
-                            .disabled(engine.isPaused)
+                            .disabled(engine.isPaused || noBattery)
                             .help(engine.isPaused ? ChargeStatusStrings.topUpRefusedWhilePaused : "")
                             .accessibilityHint(engine.isPaused ? ChargeStatusStrings.topUpRefusedWhilePaused : "")
                     }
@@ -569,6 +576,8 @@ struct BatteryPopoverView: View {
     /// Every note in play, in no particular order — `NowNotes.summary` ranks them.
     private var nowNoteItems: [NowNote] {
         var items: [NowNote] = []
+        // 0. Wave E, F13: why the limit strip, Pause and Top up are off.
+        if monitor.snapshot.hasNoBattery { items.append(NowNote(kind: .noBattery, text: NowNotes.noBatteryText)) }
         // 1. Keep-awake interruption: reports work the owner has already lost — orange.
         let interruptions = keepAwake.session?.sleepInterruptions ?? 0
         if let note = KeepAwakeController.interruptionNote(interruptions) {
@@ -592,7 +601,7 @@ struct BatteryPopoverView: View {
         // or setup banner still renders here, so the promotion can never make one disappear.
         if !ChargeHonesty.bannerAlreadyCarries(status: confirm.status,
                                                prefix: engine.lastCommandSource.statusPrefix,
-                                               bannerMessage: activeBanner?.message),
+                                               bannerMessage: activeBanner?.hoverText),   // wave E: the full sentence
            let command = ChargeStatusStrings.commandLabel(confirm.status) {
             let prefix = engine.lastCommandSource.statusPrefix
             items.append(NowNote(kind: .lastCommand, text: prefix + command,
@@ -713,7 +722,8 @@ struct BatteryPopoverView: View {
         case .automation: AutomationPage(schedule: schedule, sleepWake: sleepWake, autoEnergy: autoEnergy,
                                          energyMode: energyMode, keepAwake: keepAwake, engine: engine,
                                          settingsRouter: settingsRouter,
-                                         onAC: monitor.snapshot.powerSource == .ac)
+                                         onAC: monitor.snapshot.powerSource == .ac,
+                                         noBattery: monitor.snapshot.hasNoBattery)   // review I-2
         }
     }
 
@@ -741,7 +751,8 @@ struct BatteryPopoverView: View {
                                onAC: s.powerSource == .ac, isCharging: s.isChargingForDisplay == true,
                                isPaused: engine.isPaused,
                                readBackDegraded: setupFlow.state == .readyDegraded,
-                               telemetryState: pipeline.telemetryState)
+                               telemetryState: pipeline.telemetryState,
+                               noBattery: s.hasNoBattery)   // wave E fix round 1 (review I-2)
     }
 
     // MARK: banner (D5 go-live) — the one Now-page slot, arbitrated; action routes to Settings.
@@ -750,19 +761,24 @@ struct BatteryPopoverView: View {
         var inputs = PopoverBannerInputs()
         if helperHealth.registration != .enabled {
             inputs.helperAttention = true
-            inputs.helperMessage = helperHealth.registration.guidance
-            inputs.helperHover = helperHealth.registration.hoverDetail
+            // Wave E, F6: the banner's two-line form; the hover keeps the full sentence (or its reset command).
+            let state = helperHealth.registration
+            inputs.helperMessage = state.bannerText
+            inputs.helperHover = state.hoverDetail ?? (state.bannerText == state.guidance ? nil : state.guidance)
         } else if helperClient.helperUnreachable {
             inputs.helperAttention = true
             // B4: was a flat "Energy helper isn't responding right now." for three different failures.
             // Reuses the SAME tested verdict + copy the Settings surface renders, so the banner and the
             // place its "Open settings" action lands can never tell the user two different stories —
             // and a STALE helper now names itself here rather than only after a click.
-            inputs.helperMessage = HelperHealthCopy.note(
-                for: helperHealth.verdict(unreachable: true,
-                                          hasResponded: helperClient.hasResponded),
-                lastReply: nil).text
+            // Wave E, F6: the Settings note runs to three lines and more; the banner shows its two-line form and
+            // the hover carries the note in full.
+            let verdict = helperHealth.verdict(unreachable: true, hasResponded: helperClient.hasResponded)
+            inputs.helperMessage = HelperHealthCopy.bannerText(for: verdict)
+            let full = HelperHealthCopy.note(for: verdict, lastReply: nil).text
+            inputs.helperHover = full == inputs.helperMessage ? nil : full
         }
+        inputs.noBattery = monitor.snapshot.hasNoBattery   // wave E fix round 1 (review I-2)
         switch setupFlow.state {
         case .missing, .listUnavailable: inputs.setupRequired = true
         case .readyDegraded:             inputs.degraded = true
@@ -832,7 +848,11 @@ struct BatteryPopoverView: View {
 
     private var limitSelectionBinding: Binding<Int> {
         Binding(
-            get: { if case .known(let v) = engine.limit { return v } else { return -1 } },
+            get: {
+                // Review I-2: no battery, no limit — a custody value carried over is not selected.
+                guard !monitor.snapshot.hasNoBattery else { return -1 }
+                if case .known(let v) = engine.limit { return v } else { return -1 }
+            },
             set: { v in if v >= 0 { Task { _ = await engine.userSetLimit(v) } } })
     }
 

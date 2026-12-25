@@ -350,7 +350,7 @@ struct AdapterLastStore {
     static let key = "adapter.last.v1"
     private let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    init(defaults: UserDefaults = AppDefaults.shared) { self.defaults = defaults }
 
     func load() -> LastAdapterRecord? {
         guard let data = defaults.data(forKey: Self.key) else { return nil }

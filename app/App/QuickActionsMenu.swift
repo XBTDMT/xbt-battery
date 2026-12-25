@@ -71,28 +71,34 @@ enum QuickActionsMenu {
         var items: [Item] = []
 
         if s.chargeControlSupported {
+            // Wave E fix round 1 (review I-2): a Mac that positively has no battery keeps the group, disabled, with
+            // the reason as its first line and on every item's hover — the popover's controls card does the same.
+            let live = !s.noBattery
+            let noBatteryTip: String? = s.noBattery ? NowNotes.noBatteryText : nil
+            if s.noBattery { items.append(.note(NowNotes.noBatteryText)) }
             // Limit submenu — checkmark on the current value. In DEGRADED mode that value IS the
             // persisted-custody '· as set' value (the caller passes engine.limit, which is seeded
             // from custody in degraded mode) — no separate read is performed or implied.
             let children = ChargeShortcuts.validLimitValues.map { v in
-                Item.leaf("\(v)%", .setLimit(v), enabled: s.setupReady, checked: v == s.limit)
+                Item.leaf("\(v)%", .setLimit(v), enabled: s.setupReady && live, checked: live && v == s.limit)
             }
-            items.append(.parent("Limit", enabled: s.setupReady && !s.commandInFlight, submenu: children))
+            items.append(.parent("Limit", enabled: s.setupReady && !s.commandInFlight && live, submenu: children))
 
             // Pause / Resume — a single item; the label reflects the current state.
             items.append(.leaf(s.paused ? "Resume Charging" : "Pause Charging",
                                .toggleCharging,
-                               enabled: s.setupReady && !s.commandInFlight && !s.topUpActive,
-                               toolTip: s.topUpActive
-                                   ? ChargeStatusStrings.pauseBlockedByTopUpHint(canCancel: s.topUpCanCancel) : nil))
+                               enabled: s.setupReady && !s.commandInFlight && !s.topUpActive && live,
+                               toolTip: noBatteryTip ?? (s.topUpActive
+                                   ? ChargeStatusStrings.pauseBlockedByTopUpHint(canCancel: s.topUpCanCancel) : nil)))
 
             // Top Up — disabled while Paused, already topping up, OR a command is in flight (mirrors
             // the popover's `.disabled(engine.isPaused || engine.commandInFlight)`), and only when
             // setup-ready. (4.3-fix: commandInFlight added so the menu greys Top Up exactly when the
             // popover does.)
             items.append(.leaf("Top Up to 100%", .topUp,
-                               enabled: s.setupReady && !s.paused && !s.topUpActive && !s.commandInFlight,
-                               toolTip: s.paused && !s.topUpActive ? ChargeStatusStrings.topUpRefusedWhilePaused : nil))
+                               enabled: s.setupReady && !s.paused && !s.topUpActive && !s.commandInFlight && live,
+                               toolTip: noBatteryTip
+                                   ?? (s.paused && !s.topUpActive ? ChargeStatusStrings.topUpRefusedWhilePaused : nil)))
         }
 
         // #EI-1 keep-awake — ALWAYS available (an in-process IOPMAssertion, independent of charge-control
@@ -208,4 +214,6 @@ struct QuickActionsState: Equatable {
     var keepAwakeOn: Bool = false
     /// the active session's duration when on (for the checkmark); nil when off.
     var keepAwakeActiveDuration: KeepAwakeController.Duration? = nil
+    /// Wave E fix round 1 (review I-2): the Mac positively has no internal battery (`BatterySnapshot.hasNoBattery`).
+    var noBattery: Bool = false
 }

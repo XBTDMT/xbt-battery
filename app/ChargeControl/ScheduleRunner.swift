@@ -108,11 +108,11 @@ struct UserDefaultsScheduleStore: ScheduleStoring {
     private static let firedKey = "chargeSchedule.fired.v1"
 
     /// Test seam ONLY — a named suite so the REAL decoder can be driven over real bytes (a fake store
-    /// can never prove the production `try?` was the defect). `nil` = `UserDefaults.standard`, the
+    /// can never prove the production `try?` was the defect). `nil` = `AppDefaults.shared` (write-gated), the
     /// production path. Held as a NAME, not a `UserDefaults`, because this store is `Sendable`.
     private let suiteName: String?
     private var defaults: UserDefaults {
-        guard let suiteName, let d = UserDefaults(suiteName: suiteName) else { return .standard }
+        guard let suiteName, let d = UserDefaults(suiteName: suiteName) else { return AppDefaults.shared }
         return d
     }
 
@@ -213,6 +213,9 @@ final class ScheduleRunner: ObservableObject {
     private let pacer: any SchedulePacing
     private let calendarProvider: () -> Calendar
     private let isSetupReady: () -> Bool
+    /// Wave E fix round 2 (review-E-fix1 I-2r): the Mac positively has no battery, so a scheduled Set has nothing to
+    /// act on and would only run `shortcuts run` to fail. Unread presence is NOT this (the caller passes `.absent` only).
+    private let noBattery: () -> Bool
 
     private var fired: Set<FiredOccurrence>
     private var lastSeenLimit: ChargeLimitValue
@@ -229,6 +232,8 @@ final class ScheduleRunner: ObservableObject {
     private(set) var scheduleSetMisses: [FiredOccurrence: Int] = [:]
     /// initial attempt + 2 retries, ~30 s apart (the pacer cadence).
     static let maxScheduleSetAttempts = 3
+    /// Fix round 2 (I-2r): the schedule's note on a Mac with no battery, in the form of the other "Schedule paused —" notes.
+    static let noBatteryNote = "Schedule paused — this Mac has no battery"
     /// The scheduled-Set give-up note is the ONLY sticky note; every other `note` assignment resets this
     /// (via `setTransientNote`) so a stale transient note never outlives the condition that set it, and
     /// recompute's `.none` branch clears the note ONLY when it is false.
@@ -254,12 +259,14 @@ final class ScheduleRunner: ObservableObject {
          clock: any ScheduleClock = LiveScheduleClock(),
          pacer: any SchedulePacing = LiveSchedulePacer(),
          isSetupReady: @escaping () -> Bool,
+         noBattery: @escaping () -> Bool = { false },
          calendarProvider: @escaping () -> Calendar = { var c = Calendar.current; c.timeZone = .current; return c }) {
         self.engine = engine
         self.store = store
         self.clock = clock
         self.pacer = pacer
         self.isSetupReady = isSetupReady
+        self.noBattery = noBattery
         self.calendarProvider = calendarProvider
         // SWEEP H4: read both blobs three-state. A corrupt read still FALLS BACK to the same value it
         // used to collapse into — we have nothing else to run on — but it no longer does so silently.
@@ -525,6 +532,8 @@ final class ScheduleRunner: ObservableObject {
     func recompute(_ reason: RecomputeReason) {
         guard !automationSuspended else { return }
         guard config.enabled else { setTransientNote(nil); return }
+        // Fix round 2 (I-2r): no battery comes before setup — the setup prompt is not offered on a Mac with no battery.
+        guard !noBattery() else { setTransientNote(Self.noBatteryNote); return }
         guard isSetupReady() else { setTransientNote("Schedule paused — setup required"); return }   // sec 4
         // Pause is an explicit user intent — triggers suspend with a note (sec 3).
         //

@@ -21,7 +21,7 @@ final class NotificationPreferencesStore {
     private static let deviceLowThresholdKey = "notifications.device.lowThreshold.v1"
     private static let razerKey = "notifications.device.razer.v1"
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = AppDefaults.shared) {
         self.defaults = defaults
     }
 

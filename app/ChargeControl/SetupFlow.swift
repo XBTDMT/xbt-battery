@@ -94,7 +94,7 @@ final class SetupFlow: ObservableObject {
     init(runner: any ShortcutRunning,
          preflightProbe: @escaping @Sendable () -> AutomationPreflight.Verdict
              = { AutomationPreflight.probeShortcutsAutomation() },
-         defaults: UserDefaults = .standard,
+         defaults: UserDefaults = AppDefaults.shared,
          clock: any MonotonicClock = LiveMonotonicClock()) {
         self.runner = runner
         self.preflightProbe = preflightProbe

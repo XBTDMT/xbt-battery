@@ -194,6 +194,24 @@ enum PageGate {
         ExpectedVerdict("health", "history-note", .ok,
                         reason: "spec 30 §16 row 32: the parity page + the history note at its longest copy "
                             + "(two named months, two lines) under the figures"),
+        // Spec 30 §16 "35 · VM · no battery" (VM live test 2026-12-24, the owner's QA ask): a Mac with no internal
+        // battery, on AC, the helper off — every unread figure "—", the controls disabled, one plain note.
+        ExpectedVerdict("now", "no-battery", .ok,
+                        reason: "spec 30 §16 row 35 · VM · no battery: the installed desktop — no banner, the note, controls off"),
+        ExpectedVerdict("day", "no-battery", .ok,
+                        reason: "spec 30 §16 row 35 · VM · no battery: no history — the page's empty state"),
+        ExpectedVerdict("energy", "no-battery", .ok,
+                        reason: "spec 30 §16 row 35 · VM · no battery: helper off, no rail, the adapter in plain words"),
+        ExpectedVerdict("health", "no-battery", .ok,
+                        reason: "spec 30 §16 row 35 · VM · no battery: no battery record — the unread figures"),
+        ExpectedVerdict("devices", "no-battery", .ok,
+                        reason: "spec 30 §16 row 35 · VM · no battery: the wireless list, the adapter in plain words"),
+        ExpectedVerdict("now", "no-battery-untrusted", .ok,
+                        reason: "spec 30 §16 row 35 · VM · no battery (fix round 1): the VM's copy — the helper banner"),
+        ExpectedVerdict("automation", "automation-sparse", .ok,
+                        reason: "spec 30 §16 row 35 · VM · evening-hold hint (fix round 1): no rules — the hint wraps whole"),
+        ExpectedVerdict("automation", "no-battery", .ok,
+                        reason: "spec 30 §16 row 35 · VM · no battery, schedule: a carried-over rule, its row, Resume and the switch off"),
         ExpectedVerdict("devices", "parity", .ok,
                         reason: "the base fixture: no PowerOutDetails, section hidden (unpaired since stage 4): "
                             + "7 accessories → 5 rows + \"+2 more\""),

@@ -151,6 +151,9 @@ final class PageGateTests: XCTestCase {
             "devices × powered-on-power", "devices × powered-on-battery", "devices × powered-worst", "devices × powered-worst-notes",
             "devices × powered-worst-notes-adapter-ok", "devices × powered-notes-single-port", "devices × powered-unread",
             "health × history-note",
+            // Wave E (VM live test 2026-12-24, F13): spec 30 §16 "35 · VM · no battery".
+            "now × no-battery", "day × no-battery", "energy × no-battery", "health × no-battery", "devices × no-battery",
+            "automation × no-battery", "now × no-battery-untrusted", "automation × automation-sparse",
             "selftest-fixed-520 × selftest", "selftest-max-520 × selftest", "selftest-truncation × selftest",
         ])
     }

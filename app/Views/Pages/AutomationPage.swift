@@ -29,6 +29,9 @@ struct AutomationPage: View {
     /// The live power source (for the keep-awake "what this achieves here" note). The shell passes
     /// `monitor.snapshot.powerSource == .ac`.
     var onAC: Bool = false
+    /// Wave E fix round 1 (review I-2): the Mac positively has no battery — no limit to show, no limit rule to add,
+    /// no hint about keeping the pack off 100%. Sleep/wake, Energy and Keep awake stay as they are.
+    var noBattery: Bool = false
 
     /// Which editor is open. One at a time; Done / Cancel / Delete restore the at-rest page.
     private enum Editing: Equatable { case rule(UUID), sleepWake, add }
@@ -90,7 +93,7 @@ struct AutomationPage: View {
                 DSSectionLabel(title: "Schedule").padding(.bottom, 4)   // ISSUE-12 lever 3: label gap 6 → 4
                 rulesSection
                 // Sparse-state ruling B: with a single rule, one quiet, true suggestion under the card.
-                if schedule.config.rules.count <= 1, editing != .add {
+                if schedule.config.rules.count <= 1, editing != .add, !noBattery {
                     thinSuggestionRow
                 }
                 if editing == .add, let d = Binding($draft) {
@@ -198,7 +201,8 @@ struct AutomationPage: View {
     // MARK: - header
 
     private var headerLine: String {
-        let next = ChargeSchedule.upcomingLine(now: now, calendar: .current, config: schedule.config)?.rule
+        // Fix round 2 (I-2r): with no battery nothing is "next" — the schedule will not act.
+        let next = noBattery ? nil : ChargeSchedule.upcomingLine(now: now, calendar: .current, config: schedule.config)?.rule
         return AutomationPageModel.headerLine(next: next, ruleCount: schedule.config.rules.count)
     }
 
@@ -275,7 +279,8 @@ struct AutomationPage: View {
     }
 
     private var nextRuleID: UUID? {
-        ChargeSchedule.upcomingLine(now: now, calendar: .current, config: schedule.config)?.rule.id
+        guard !noBattery else { return nil }   // fix round 2 (I-2r): no "next" caption on a rule that will not fire
+        return ChargeSchedule.upcomingLine(now: now, calendar: .current, config: schedule.config)?.rule.id
     }
 
     private enum Segment: Identifiable {
@@ -360,6 +365,8 @@ struct AutomationPage: View {
         case .limit(let r):
             let caption = AutomationPageModel.limitCaption(fired: schedule.isFired(r), isNext: nextRuleID == r.id)
             rowButton(time: row.time, title: row.title, caption: caption) { openRule(r) }
+                .disabled(noBattery)   // fix round 2 (I-2r): a limit rule has nothing to act on; sleep/wake stays
+                .help(noBattery ? NowNotes.noBatteryText : "")
         case .wake, .sleep:
             rowButton(time: row.time, title: row.title,
                       caption: AutomationPageModel.daysCaption(weekdayMask: sleepWake.config.weekdayMask)) { openSleepWake() }
@@ -505,7 +512,7 @@ struct AutomationPage: View {
                 Spacer(minLength: 2)
                 DSTextAction(title: "Done") { doneSleepWake() }
                     .disabled(sleepWake.isApplyInFlight || !sleepWake.config.isValid || sleepWake.config.isCancel)
-                    .opacity(sleepWake.isApplyInFlight || !sleepWake.config.isValid || sleepWake.config.isCancel ? 0.5 : 1)
+                    // Fix round 1 (review M-3): no call-site dim — `DSTextAction` dims a disabled action itself (0.5).
             }
             HStack(spacing: 10) {
                 editorKey("Days")
@@ -639,18 +646,26 @@ struct AutomationPage: View {
                     confirmApply = nil; confirmCancel = nil; ruleMessage = nil
                     draft = AutomationPageModel.defaultNewRule(config: schedule.config); editing = .add
                 }
+                .disabled(noBattery)   // review I-2: a limit rule has nothing to act on
+                .help(noBattery ? NowNotes.noBatteryText : "")
                 // 4g Resume + `schedule.note` are SIBLINGS, never else-chained (the N1 rider).
                 if let target = schedule.resumeTarget() {
                     // 360 pt: "Resume schedule (N% now)" wrapped beside Add rule + Schedule; the page reads "Resume".
                     DSTextAction(title: "Resume (\(target)% now)") { schedule.resumeNow() }
+                        .disabled(noBattery)   // fix round 2 (I-2r)
+                        .help(noBattery ? NowNotes.noBatteryText : "")
                 }
                 Spacer(minLength: 4)
                 Text("Schedule").font(.system(size: 12)).foregroundStyle(DSSurface.text2).lineLimit(1)
                 Toggle("", isOn: Binding(get: { schedule.config.enabled }, set: { schedule.setEnabled($0) }))
                     .toggleStyle(.switch).controlSize(.mini).labelsHidden()
                     .accessibilityLabel("Charge schedule")
+                    .disabled(noBattery)   // fix round 2 (I-2r)
+                    .help(noBattery ? NowNotes.noBatteryText : "")
             }
-            if let note = schedule.note {
+            // Fix round 2 (I-2r): with no battery the reason is shown, not only in the hovers — the runner's own
+            // note when the schedule is on, else the Now page's sentence.
+            if let note = schedule.note ?? (noBattery ? NowNotes.noBatteryText : nil) {
                 Text(note).font(.system(size: 10.5)).foregroundStyle(DSSurface.text2)
                     .lineLimit(isEditing ? 2 : 1).truncationMode(.tail)   // R15 F1: one line at rest
                     .fixedSize(horizontal: false, vertical: true)
@@ -799,6 +814,7 @@ struct AutomationPage: View {
 
     /// "80% · by schedule at 22:00" (in-session `.schedule` provenance) else "80% · set HH:mm" (custody).
     private var limitNowText: String {
+        guard !noBattery else { return HeroStats.unreadSource }   // review I-2: not a carried-over custody value
         let operative = ChargeSchedule.operativeOccurrence(now: now, calendar: .current, config: schedule.config)
         return AutomationPageModel.limitNowText(limit: engine.limit.knownValue,
                                                 source: engine.lastCommandSource,
@@ -808,20 +824,31 @@ struct AutomationPage: View {
 
     /// "Add an evening hold, e.g. 22:00 → 80% · keeps the pack off 100% overnight" — the tappable part
     /// opens the add editor pre-filled; nothing is saved until Add.
+    ///
+    /// Wave E (VM live test 2026-12-24, F7): ONE wrapping sentence with the example as an inline accent link, not three
+    /// views in a row — at 297 pt the lead wrapped to two lines and the tail was cut ("keeps the pack off…"). The link
+    /// is full accent (nothing here is disabled; the VM's faint look was the accent on its clear glass, see report E).
     private var thinSuggestionRow: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        var lead = AttributedString(AutomationPageModel.eveningHoldLead + " ")
+        lead.foregroundColor = DSSurface.text3
+        var link = AttributedString(AutomationPageModel.eveningHoldLink)
+        link.link = AutomationPageModel.eveningHoldURL
+        link.foregroundColor = DSColor.accent
+        var tail = AttributedString(" · " + AutomationPageModel.eveningHoldTail)
+        tail.foregroundColor = DSSurface.text3
+        return VStack(alignment: .leading, spacing: 0) {
             Rectangle().fill(DSSurface.line).frame(height: 1).padding(.top, 6)
-            HStack(spacing: 4) {
-                Text("Add an evening hold, e.g.").font(.system(size: 11.5)).foregroundStyle(DSSurface.text3)
-                DSTextAction(title: "22:00 → 80%") {
+            Text(lead + link + tail)
+                .font(.system(size: 11.5))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .environment(\.openURL, OpenURLAction { url in
+                    guard url == AutomationPageModel.eveningHoldURL else { return .systemAction }
                     draft = ChargeRule(hour: 22, minute: 0, limit: 80)
                     editing = .add
-                }
-                Spacer(minLength: 4)
-                Text("keeps the pack off 100% overnight").font(.system(size: 11.5)).foregroundStyle(DSSurface.text3)
-                    .lineLimit(1)
-            }
-            .padding(.top, 6)
+                    return .handled
+                })
+                .padding(.top, 6)
         }
     }
 }

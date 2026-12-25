@@ -64,6 +64,10 @@ enum RenderHarness {
            RenderVariant(page: .tab(.devices), fixture: .poweredNotesSinglePort),
            RenderVariant(page: .tab(.devices), fixture: .poweredUnread)]
         + [RenderVariant(page: .tab(.health), fixture: .healthHistoryNote)]
+        // Wave E (VM live test 2026-12-24, F13): the no-battery Mac on the five pages it changes.
+        + [RailTab.now, .day, .energy, .health, .devices, .automation].map { RenderVariant(page: .tab($0), fixture: .noBattery) }
+        + [RenderVariant(page: .tab(.now), fixture: .noBatteryUntrusted),   // fix round 1: the VM's copy
+           RenderVariant(page: .tab(.automation), fixture: .automationSparse)]   // fix round 1: the F7 hint
         + SelfTestPage.allCases.map { RenderVariant(page: .selfTest($0), fixture: .selfTest) }
 
     static func runIfRequested() -> Bool {
@@ -148,18 +152,20 @@ enum RenderHarness {
         // fixture keeps 32 %.
         let showcase = fixture.isShowcase
         let soc = showcase ? RenderFixtureHistory.showcaseSoC : 32
-        try RenderFixtureHistory.write(root: historyRoot, showcase: showcase)
+        let noBattery = fixture.isNoBattery   // wave E, F13: no battery, no record, no history
+        if !noBattery { try RenderFixtureHistory.write(root: historyRoot, showcase: showcase) }
         if fixture == .healthHistoryNote { try RenderFixtureHistory.writeUnreadableMonths(root: historyRoot) }
 
         // 31 §2.5: a powered fixture replaces the reader, so PowerOutDetails arrives THROUGH the monitor.
         let portFrames = RenderPortFrames.frames(for: fixture)
+        let baseReader: PowerSourceReading = noBattery ? FixtureNoBatteryReader()   // wave E, F13
+            : showcase ? FixturePowerSourceReader(soc: soc, timeToEmpty: RenderFixtureHistory.showcaseTimeToEmpty)
+            : FixturePowerSourceReader()
         let reader: PowerSourceReading = portFrames.map {
             showcase ? FixturePortFrameReader(frames: $0, onAC: false, soc: soc,
                                               timeToEmpty: RenderFixtureHistory.showcaseTimeToEmpty)
                      : FixturePortFrameReader(frames: $0, onAC: fixture == .poweredOnPower)
-        }
-            ?? (showcase ? FixturePowerSourceReader(soc: soc, timeToEmpty: RenderFixtureHistory.showcaseTimeToEmpty)
-                         : FixturePowerSourceReader())
+        } ?? baseReader
         let monitor = BatteryMonitor(reader: reader, energyModeReader: FixtureEnergyModeReader())
         let runner = FixtureShortcutRunner(readBack: showcase)
         let engine = ChargeLimitEngine(runner: runner, captureStore: FixturePauseCaptureStore(),
@@ -167,8 +173,13 @@ enum RenderHarness {
         let advisor = OBCAdvisor()
         let pipeline = ChargeTelemetryPipeline(engine: engine, advisor: advisor)
         let setupFlow = SetupFlow(runner: runner, preflightProbe: { .granted }, defaults: defaults)
-        let schedule = ScheduleRunner(engine: engine, store: FixtureScheduleStore(), clock: FixtureScheduleClock(),
-                                      pacer: FixtureSchedulePacer(), isSetupReady: { true })
+        let schedule = ScheduleRunner(engine: engine,
+                                      store: FixtureScheduleStore(noBattery ? .carriedOver
+                                                                  : fixture == .automationSparse ? .empty : .full),
+                                      clock: FixtureScheduleClock(),
+                                      pacer: FixtureSchedulePacer(), isSetupReady: { true },
+                                      // Fix round 2 (I-2r): the app's gate, from the same snapshot.
+                                      noBattery: { [weak monitor] in monitor?.snapshot.hasNoBattery ?? false })
         let topUp = TopUpController(engine: engine,
                                     // The Top Up fixture climbs on AC (a Top Up needs the charger); every other page is on battery.
                                     reading: { TopUpController.Reading(soc: soc, onAC: fixture == .nowTopUp) },
@@ -205,7 +216,8 @@ enum RenderHarness {
                                             clock: LiveMonotonicClock(), sleepTimerReader: FixtureSleepTimerReader(),
                                             presetStore: presetStore)
         let keepAwakeInventory = KeepAwakeInventorySource(inventory: FixtureAssertionInventory())
-        let batteryLifetime = BatteryLifetimeSource(reader: FixtureLifetimeReader())
+        let batteryLifetime = BatteryLifetimeSource(reader: noBattery ? FixtureNoBatteryLifetimeReader()
+                                                                      : FixtureLifetimeReader())
         let adapterStore = AdapterLastStore(defaults: defaults)
         adapterStore.save(LastAdapterRecord(watts: 94, voltage_mV: 20_000, current_mA: 4_700, activePdIndex: 3,
                                             ts: RenderFixtureClock.epoch - 3 * 86_400, ladderCount: 5))
@@ -215,6 +227,8 @@ enum RenderHarness {
         // The LONGEST real reason (PowerAdapter.resolve, 93 characters): two lines at the page's 10.5 pt note.
         case .poweredWorstNotes:
             .unavailable("neither the adapter wattage nor the external-power flag resolved at any layout this app knows")
+        // Wave E, F5: the VM's own technical reason (no battery record), shown in plain words.
+        case .noBattery: .unavailable("no AppleSmartBattery service matched")
         default: .noAdapter
         }
         let powerAdapter = PowerAdapterSource(reader: FixtureAdapterReader(state: adapterState), lastStore: adapterStore,
@@ -225,7 +239,8 @@ enum RenderHarness {
         let wakeBehavior = WakeBehaviorController(setter: FixtureWakeBehaviorSetter(), reader: FixtureWakeBehaviorReader())
         // Now's worst case: the longest helper guidance (a sticky verdict `refresh()` preserves) → a 2-line banner.
         let helperHealth = HelperHealthModel(service: FixtureDaemonService(),
-                                             launchVerdict: (fixture == .nowWorst || fixture == .nowLongLead) ? .signatureMismatch : .enabled,
+                                             launchVerdict: (fixture == .nowWorst || fixture == .nowLongLead) ? .signatureMismatch
+                                                 : fixture == .noBatteryUntrusted ? .untrustedLocation : .enabled,   // wave E: the VM's copy
                                              probe: FixtureDaemonProbe(), registrationGate: { .permitted })
         let helperClient = HelperClient()
         let loginItem = LoginItemModel(service: FixtureLoginItemService(), defaults: defaults)
@@ -242,6 +257,12 @@ enum RenderHarness {
         let portSource = PortPowerSource(defaults: defaults, now: { RenderFixtureClock.now },
                                          clocks: clocks, usb: usb, osBuild: { "render-harness" })
         monitor.addDiagnosticsSubscriber { read in portSource.ingest(read) }
+        // Fix round 1 (review I-2): the app's charge-telemetry tap, so a failing diagnostics read (no battery record)
+        // reaches the pipeline the way it does in the app — the no-battery pages must show what that does.
+        if noBattery {
+            monitor.onDiagnosticsProperties = { props in pipeline.ingestDiagnostics(props) }
+            monitor.onDiagnosticsReadFailure = { pipeline.noteDiagnosticsReadFailure() }
+        }
         monitor.start()
         // Serve the remaining frames before the settle: the pack average and the timing match both need a
         // previous read.
@@ -254,7 +275,7 @@ enum RenderHarness {
         // Icon + rail seams on the views themselves (the static hooks the harness is allowed to set).
         PowerDrawers.identityResolver = LiveDrawerIdentityResolver(icons: FixtureAppIconProvider(),
                                                                    paths: FixtureProcessPathProvider())
-        BatteryPopoverView.componentPowerSampler = FixtureComponentPowerSampler()
+        BatteryPopoverView.componentPowerSampler = noBattery ? FixtureNoComponentPowerSampler() : FixtureComponentPowerSampler()
 
         return Graph(monitor: monitor, engine: engine, pipeline: pipeline, setupFlow: setupFlow, advisor: advisor,
                      schedule: schedule, loginItem: loginItem, topUp: topUp, history: history,
@@ -313,6 +334,27 @@ enum RenderHarness {
     /// make the gate measure the wrong page, so a broken promise fails the run (exit 2).
     static func applyWorstCase(_ fixture: RenderFixture, _ g: Graph) async throws {
         switch fixture {
+        case .automationSparse:
+            try promise(fixture, "no rules (the sparse hint)", g.schedule.config.rules.isEmpty)
+            try promise(fixture, "a battery", !g.monitor.snapshot.hasNoBattery)
+        case .noBattery, .noBatteryUntrusted:
+            try promise(fixture, "a positively absent battery", g.monitor.snapshot.hasNoBattery)
+            // Fix round 2 (I-2r): one carried-over rule, on; the runner's launch pass must NOT fire it, and says why.
+            try promise(fixture, "one carried-over rule, on", g.schedule.config.rules.count == 1 && g.schedule.config.enabled)
+            // Only the no-battery gate sets this note, and it returns before any fire.
+            g.schedule.recompute(.launch)
+            try promise(fixture, "the schedule paused: no battery", g.schedule.note == ScheduleRunner.noBatteryNote)
+            try promise(fixture, "Resume would be offered (and is shown disabled)", g.schedule.resumeTarget() == 85)
+            try promise(fixture, "the source read as AC", g.monitor.snapshot.onAC == true)
+            if fixture == .noBattery {
+                try promise(fixture, "the installed copy (helper approved)", g.helperHealth.registration == .enabled)
+                try promise(fixture, "the diagnostics read failing (telemetry unavailable)", g.pipeline.telemetryReadFailed)
+                try promise(fixture, "setup granted", g.setupFlow.state == .ready || g.setupFlow.state == .readyDegraded)
+                try promise(fixture, "a limit carried over in custody", {
+                    if case .known = g.engine.limit { return true } else { return false } }())
+            } else {
+                try promise(fixture, "the helper off (not the installed copy)", g.helperHealth.registration == .untrustedLocation)
+            }
         case .parity, .selfTest:
             return
         case .showcase, .showcasePowered:

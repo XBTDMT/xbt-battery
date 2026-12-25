@@ -96,6 +96,18 @@ public enum HelperUIState: Equatable, Sendable {
         }
     }
 
+    /// Wave E (VM live test 2026-12-24, F6): the popover banner's sentence, which must fit TWO lines at the banner's
+    /// real width (pick 1C promised it; `BannerFitTests` measures every one). Where `guidance` is longer, this is its
+    /// short form with the same meaning, and the banner's hover carries `guidance` in full. Settings keeps `guidance`.
+    public var bannerText: String {
+        switch self {
+        case .requiresApproval:  return "Approve the energy helper in Login Items & Extensions."
+        case .signatureMismatch: return "This copy of Battery can't run its energy helper. Reinstall Battery."
+        case .untrustedLocation: return "Not the installed copy — the helper is off. Open the one in Applications."
+        case .enabled, .notRegistered, .notFound, .needsManualReset: return guidance
+        }
+    }
+
     /// The technical detail for the log (never shown on screen): the reset command, the signing cause, the
     /// installer. nil where `guidance` already says everything.
     public var logDetail: String? {

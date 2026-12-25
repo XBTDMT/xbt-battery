@@ -13,7 +13,7 @@ final class GlyphPreferencesStore {
     private static let displayModeKey = "glyph.displayMode.v1"
     private static let styleKey = "glyph.style.v1"
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = AppDefaults.shared) {
         self.defaults = defaults
     }
 

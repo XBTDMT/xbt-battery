@@ -26,14 +26,14 @@ struct DSBanner: View {
                 .buttonStyle(.plain)
                 .help(hoverText ?? message)    // QA round 1, H1: the full sentence on hover
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(message)
+                .accessibilityLabel(hoverText ?? message)   // wave E, F6: the full sentence when the banner is short
                 .accessibilityHint(actionHint ?? "")
                 .accessibilityAddTraits(.isButton)
         } else {
             card(clickable: false)
                 .help(hoverText ?? message)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(message)
+                .accessibilityLabel(hoverText ?? message)
         }
     }
 
@@ -50,8 +50,10 @@ struct DSBanner: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if clickable {
-                // The mock's `.lk` chevron: accent, 15 pt, like the notes rows' "›".
-                Text("›").font(.system(size: 15)).foregroundStyle(DSColor.accent)
+                // The mock's `.lk` chevron: accent, 15 pt, like the notes rows' "›". Wave E (VM live test 2026-12-24,
+                // F6): semibold, so it reads at the same contrast as the other accent chevrons on the banner's tinted
+                // fill — the regular-weight glyph was a faint hairline there.
+                Text("›").font(.system(size: 15, weight: .semibold)).foregroundStyle(DSColor.accent)
                     .lineLimit(1).fixedSize()
             }
         }

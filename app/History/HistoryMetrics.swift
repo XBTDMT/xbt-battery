@@ -46,6 +46,12 @@ enum HistoryMetrics {
         let highest: SoCAt?
         let sessions: Int
         let strip: [StripRun]
+        /// Wave E (VM live test 2026-12-24, F4): today's record holds at least one awake stretch (two rows a held
+        /// Δt apart). false = nothing was recorded, so the awake split is "—", never "0 m · 0 m".
+        var awakeRecorded: Bool = true
+        /// Wave E, F4: at least one awake stretch carried a watts reading. false = no Wh was measured ("—", never
+        /// "0 Wh"): a Mac with no battery, or a record with no current.
+        var whRecorded: Bool = true
     }
 
     /// One heatmap cell of the Day table (§4.3). `hasRows == false` renders hatched = asleep.
@@ -68,6 +74,12 @@ enum HistoryMetrics {
         let avgW_onBattery: Double? // whOut ÷ awake hours on battery; nil when no awake battery time
         let awakeOnBattery_s: Int
         let isPartial: Bool
+        /// Wave E, F4: the day carried a watts reading (raw rows with watts, or aggregate hours with a mean). false =
+        /// its Wh columns are "—", not "0 / 0".
+        var whMeasured: Bool = true
+        /// Wave E, F4: the day's record covers some awake time (a held raw stretch or aggregate rows). false = its
+        /// awake column is "—", not "0h".
+        var awakeRecorded: Bool = true
     }
 
     struct Session: Sendable, Equatable {
@@ -109,6 +121,16 @@ enum HistoryMetrics {
     /// **split by sign per row** so a mixed charge/discharge hour never nets (§14-D1/D4).
     /// `out` = Σ |watts| · Δt / 3600 over rows with watts < 0; `in` likewise for watts > 0. Rows
     /// without watts contribute nothing.
+    /// Wave E, F4: whether any held awake stretch carried a watts reading — the line between a measured 0 Wh and none.
+    static func whMeasured(raw: [ChargePoint], gapCap_s: Int = gapCap_s) -> Bool {
+        held(raw, gapCap_s: gapCap_s).contains { $0.row.watts != nil && $0.dt > 0 }
+    }
+
+    /// Wave E, F4: whether the rows hold any awake stretch at all (a held Δt > 0).
+    static func awakeRecorded(raw: [ChargePoint], gapCap_s: Int = gapCap_s) -> Bool {
+        held(raw, gapCap_s: gapCap_s).contains { $0.dt > 0 }
+    }
+
     static func integrateWh(raw: [ChargePoint], gapCap_s: Int = gapCap_s) -> (out: Double, in: Double) {
         var out = 0.0, inn = 0.0
         for (row, dt) in held(raw, gapCap_s: gapCap_s) {
@@ -240,7 +262,9 @@ enum HistoryMetrics {
             lowest: low.map { SoCAt(soc: $0.soc!, ts: date($0.ts)) },
             highest: high.map { SoCAt(soc: $0.soc!, ts: date($0.ts)) },
             sessions: sessions,
-            strip: strip(today, dayStart: s0, dayEnd: s1, now: now, gapCap_s: gapCap_s))
+            strip: strip(today, dayStart: s0, dayEnd: s1, now: now, gapCap_s: gapCap_s),
+            awakeRecorded: awakeRecorded(raw: today, gapCap_s: gapCap_s),
+            whRecorded: whMeasured(raw: today, gapCap_s: gapCap_s))
     }
 
     /// The timeline strip: [dayStart, first row) asleep; each row held ≤ cap in its `onAC` state, the
@@ -291,19 +315,26 @@ enum HistoryMetrics {
             let dayRaw = rows(raw, in: s0..<s1)
             let hours = st.filter { $0.key >= s0 && $0.key < s1 }.values
             guard !dayRaw.isEmpty || hours.contains(where: { $0.count > 0 }) else { continue }
-            let whOut: Double, whIn: Double, isNet: Bool, awakeB: Int
+            let whOut: Double, whIn: Double, isNet: Bool, awakeB: Int, measured: Bool, recorded: Bool
             if !dayRaw.isEmpty {
                 let wh = integrateWh(raw: dayRaw, gapCap_s: gapCap_s)
                 whOut = wh.out; whIn = wh.in; isNet = false
                 awakeB = awakeSeconds(raw: dayRaw, gapCap_s: gapCap_s).battery
+                measured = whMeasured(raw: dayRaw, gapCap_s: gapCap_s)
+                recorded = awakeRecorded(raw: dayRaw, gapCap_s: gapCap_s)
             } else {
                 let net = hours.reduce(0.0) { $0 + ($1.wattsAvg ?? 0) * Double(min($1.count, 60)) / 60 }
                 whOut = max(0, -net); whIn = max(0, net); isNet = true
                 awakeB = Int((hours.reduce(0.0) { $0 + (1 - $1.acFraction) * Double(min($1.count, 60)) / 60 } * 3600).rounded())
+                measured = hours.contains { $0.count > 0 && $0.wattsAvg != nil }
+                recorded = hours.contains { $0.count > 0 }
             }
-            out.append(DayRow(date: d0, cells: cells, whOut: whOut, whIn: whIn, whIsNet: isNet,
-                              avgW_onBattery: awakeB > 0 ? whOut / (Double(awakeB) / 3600) : nil,
-                              awakeOnBattery_s: awakeB, isPartial: s1 > now))
+            var row = DayRow(date: d0, cells: cells, whOut: whOut, whIn: whIn, whIsNet: isNet,
+                             avgW_onBattery: awakeB > 0 ? whOut / (Double(awakeB) / 3600) : nil,
+                             awakeOnBattery_s: awakeB, isPartial: s1 > now)
+            row.whMeasured = measured
+            row.awakeRecorded = recorded
+            out.append(row)
         }
         return out
     }
