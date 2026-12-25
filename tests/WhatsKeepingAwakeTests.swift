@@ -149,6 +149,14 @@ final class WhatsKeepingAwakeTests: XCTestCase {
                        "no reason and no hint → the AssertName")
     }
 
+    /// #35 follow-up (VM turn 2 N5): a name that never resolved is not shown as "PID 113".
+    func testAnUnresolvedNameReadsAsASystemProcess() {
+        let r = rec(113, AssertionRecord.unresolvedName(pid: 113), "PreventUserIdleSystemSleep", "x", "")
+        XCTAssertEqual(WhatsKeepingAwake.displayName(for: r), "A system process")
+        let named = rec(114, "PID 113", "PreventUserIdleSystemSleep", "x", "")
+        XCTAssertEqual(WhatsKeepingAwake.displayName(for: named), "PID 113", "only its own pid's fallback is unresolved")
+    }
+
     // MARK: - v2: record parsing — Process Name preference vs the proc_name / "PID N" fallback
 
     /// The record's "Process Name" is preferred (free, exit-safe); HumanReadableReason is carried.

@@ -28,6 +28,14 @@ final class TopUpIntentSurfaceTests: XCTestCase {
                                   isSetUp: { setUp })
     }
 
+    func testANoBatteryMacIsToldSoNotNotSetUp() async {
+        // #35 follow-up (wave E M-6).
+        let gate = IntentReadinessGate(timeout: .milliseconds(50)); gate.settle()
+        let surface = TopUpIntentSurface(readinessGate: gate, topUp: MockTopUp(), isSetUp: { false }, noBattery: { true })
+        let result = await surface.requestTopUp()
+        XCTAssertEqual(result, .noBattery)
+    }
+
     // MARK: - the bounded-timeout honest-fail path (could-not-ready, never a hang)
 
     func testNeverSettledGateProducesNotReadyAndDoesNotRoute() async {

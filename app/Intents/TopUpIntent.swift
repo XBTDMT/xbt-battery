@@ -12,6 +12,7 @@ enum TopUpIntentError: Swift.Error, CustomLocalizedStringResourceConvertible {
     case couldNotStart
     case uninstalling
     case notSetUp
+    case noBattery
 
     var localizedStringResource: LocalizedStringResource {
         switch self {
@@ -27,6 +28,8 @@ enum TopUpIntentError: Swift.Error, CustomLocalizedStringResourceConvertible {
             return LocalizedStringResource(stringLiteral: TopUpController.suspendedRefusalNote)
         case .notSetUp:
             return "Battery's charge control isn't set up yet. Open Battery to finish setup."
+        case .noBattery:
+            return "This Mac has no battery, so there is nothing to top up."
         }
     }
 }
@@ -83,6 +86,8 @@ struct TopUpIntent: AppIntent, ForegroundContinuableIntent {
             throw TopUpIntentError.uninstalling
         case .notSetUp:
             throw TopUpIntentError.notSetUp
+        case .noBattery:
+            throw TopUpIntentError.noBattery
         }
     }
 }

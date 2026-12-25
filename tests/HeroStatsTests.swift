@@ -4,6 +4,15 @@ import XCTest
 /// #29 hero v2: the pure stat strings (Time formatter + adaptive Time + Limit branch), host-app-free.
 final class HeroStatsTests: XCTestCase {
 
+    func testDrawRowSaysNothingOfAPackOnANoBatteryMac() {
+        // #35 follow-up (VM turn 2 N2).
+        XCTAssertEqual(HeroStats.drawRowText(watts: nil, source: .ac, noBattery: true), "—")
+        XCTAssertEqual(HeroStats.drawRowText(watts: "+45.2 W", source: .ac, noBattery: false), "+45.2 W · power")
+        XCTAssertEqual(HeroStats.drawRowText(watts: "−27.8 W", source: .battery, noBattery: false), "−27.8 W · battery")
+        XCTAssertEqual(HeroStats.drawRowText(watts: nil, source: .unknown, noBattery: false), "—")
+    }
+
+
     // MARK: - hm(_:) formatter — drops a zero component
 
     func testHmHoursAndMinutes() {

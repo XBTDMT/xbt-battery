@@ -249,10 +249,17 @@ struct DayPage: View {
     private var table: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: Self.rowMargin) {
-                tableHeader
+                tableHeader(captions: !data.rows.isEmpty)
                 // Collapsed CSS margins → `rowMargin` between rows.
                 ForEach(data.rows, id: \.date) { row in
                     dayRow(row)
+                }
+                // #35 follow-up (VM turn 2 N6): a table with no rows says so; column captions over nothing read
+                // as broken.
+                if data.rows.isEmpty {
+                    Text(PopoverDetailStrings.sevenDayEmpty)
+                        .font(.system(size: 11)).foregroundStyle(DSSurface.text2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             if !data.rows.isEmpty {
@@ -300,18 +307,18 @@ struct DayPage: View {
     /// Owner 2026-09-11 (layout round, frame C): the block title and the column captions share ONE line —
     /// "Last 7 days" over the day-label + heatmap columns, each caption over its own column — so no empty band
     /// sits under the title.
-    private var tableHeader: some View {
+    private func tableHeader(captions: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Self.colGap) {
             Text("Last 7 days").font(.system(size: 12, weight: .semibold)).foregroundStyle(DSSurface.text)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Group {
+            if captions { Group {
                 Text("Wh out / in").frame(width: Self.colWh, alignment: .trailing).lineLimit(1)
                 Text("avg W").frame(width: Self.colAvg, alignment: .trailing)
                 Text("awake").frame(width: Self.colAwake, alignment: .trailing)
             }
             .font(.system(size: 9.5))
             .foregroundStyle(DSSurface.text3)
-            .accessibilityHidden(true)
+            .accessibilityHidden(true) }
         }
         .padding(.bottom, 4)
     }

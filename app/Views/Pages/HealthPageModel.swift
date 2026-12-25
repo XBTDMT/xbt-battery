@@ -5,6 +5,10 @@ import Foundation
 /// becomes a figure". Host-app-free so `HealthPageModelTests` can pin the wording against the mockup
 /// ("5,435 / 6,249 mAh", "9 → 46 °C · avg 26", "6.8 A in · 9.0 A out", "9.0 → 13.2 V", "12/14").
 enum HealthPageModel {
+    /// The header chip when the condition is unread: "No battery" on a Mac that positively has none (#35 follow-up,
+    /// wave E M-6), else "Unknown".
+    static func unknownConditionLabel(noBattery: Bool) -> String { noBattery ? "No battery" : "Unknown" }
+
 
     static let dash = "—"
 

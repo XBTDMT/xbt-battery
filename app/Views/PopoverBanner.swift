@@ -239,6 +239,10 @@ enum PopoverDetailStrings {
         return "Not enough history yet — recording since \(formatted(since))."
     }
 
+    /// Day's "Last 7 days" with no day recorded yet (#35 follow-up, VM turn 2 N6). The 24-hour block above already
+    /// names when recording started, so this stays short.
+    static let sevenDayEmpty = "No days recorded yet."
+
     /// `HistoryStore.maintenanceStalled` — the raw days can never be pruned while this is true.
     static let maintenanceStalled = "History maintenance couldn't write to disk — older days aren't being compacted."
 
@@ -410,6 +414,14 @@ struct NowNotesSummary: Equatable, Sendable {
 }
 
 enum NowNotes {
+    /// #35 follow-up (redman 2026-12-24, "the 100 % note repeats during a Top Up"): while a Top Up climbs, the Top Up
+    /// line already says the limit is at 100 and why, so the last command's "Limit set to 100% — no cap…" note stands
+    /// down. Every other outcome still shows, a failure above all.
+    static func showsCommandNote(_ status: CommandStatus, topUpInProgress: Bool) -> Bool {
+        if topUpInProgress, case .requestedNoCapToHold = status { return false }
+        return true
+    }
+
     /// Orders by urgency (stable within a kind, so the caller's order between two `.lastCommand` lines
     /// survives) and drops only blank text — a note with nothing to say is not a note. `nil` when none.
     static func summary(_ notes: [NowNote]) -> NowNotesSummary? {

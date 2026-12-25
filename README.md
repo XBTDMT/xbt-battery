@@ -123,7 +123,7 @@ way to reach the battery controller:
 
 ## How it is tested
 
-- **2,618 unit tests**, logic only, no host app. Three of them read git history: one names a commit from the project's private history and
+- **2,627 unit tests**, logic only, no host app. Three of them read git history: one names a commit from the project's private history and
   always skips, and two skip unless the checkout has at least two commits (a ZIP download or a shallow clone has
   fewer). One more skips until `scripts/install-release.sh` has built and verified a Release app. Expect 0 failures.
 - **A clip gate.** `Battery --render-pages <dir>` renders every popover page with test data inside its real frame and

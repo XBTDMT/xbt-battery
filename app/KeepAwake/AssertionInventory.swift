@@ -6,6 +6,10 @@ import Darwin   // proc_name (process name for a pid; works for daemons, no enti
 /// process, as read from the system-wide dump. The pure filter (WhatsKeepingAwake) turns a list of
 /// these into the user-meaningful "what else is keeping your Mac awake" set.
 struct AssertionRecord: Equatable {
+    /// The name a record carries when neither its "Process Name" nor `proc_name` resolved. One spelling, made by the
+    /// live reader and recognised by `WhatsKeepingAwake.displayName`, so an unread name is never shown as a name.
+    static func unresolvedName(pid: Int) -> String { "PID \(pid)" }
+
     let pid: Int
     let processName: String   // v2: PREFERS the record's "Process Name"; else proc_name(pid); else "PID N"
     let type: String          // the IOPMAssertionType string (kIOPMAssertionTypeKey "AssertType")
@@ -68,6 +72,6 @@ final class LiveAssertionInventory: AssertionInventory {
     private static func processName(pid: pid_t) -> String {
         var buf = [CChar](repeating: 0, count: 256)
         let n = proc_name(pid, &buf, UInt32(buf.count))
-        return n > 0 ? String(cString: buf) : "PID \(pid)"
+        return n > 0 ? String(cString: buf) : AssertionRecord.unresolvedName(pid: Int(pid))
     }
 }

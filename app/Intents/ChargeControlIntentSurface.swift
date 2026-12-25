@@ -39,10 +39,12 @@ final class ChargeControlIntentSurface {
         case notSetUp        // charge control's shortcuts are absent / automation blocked (open Battery to set up)
         case notReady        // readiness did not settle within the bounded timeout (open Battery first)
         case couldNotConfirm // the set ran but the engine could not confirm the target was reached
+        case noBattery       // #35 follow-up: the Mac positively has no battery, so there is no limit to set
     }
 
     private let setter: any ChargeLimitSetting
     private let isSetUp: @MainActor () -> Bool          // SetupFlow.isOperational, read live (already-determined)
+    private let noBattery: @MainActor () -> Bool        // #35 follow-up: `hasNoBattery`, read live
 
     /// The shared app-level readiness latch (sec 11): the app settles it once (first known-limit read done,
     /// or setup-failure path taken) and every intent surface awaits it. Injected, not owned, so Pass 2's Top
@@ -51,9 +53,11 @@ final class ChargeControlIntentSurface {
 
     init(setter: any ChargeLimitSetting,
          isSetUp: @escaping @MainActor () -> Bool,
+         noBattery: @escaping @MainActor () -> Bool = { false },
          readinessGate: IntentReadinessGate) {
         self.setter = setter
         self.isSetUp = isSetUp
+        self.noBattery = noBattery
         self.readinessGate = readinessGate
     }
 
@@ -67,6 +71,8 @@ final class ChargeControlIntentSurface {
         guard await readinessGate.awaitReady() else { return .notReady }
         // Not-set-up pre-check (sec 4): SetupFlow's ALREADY-DETERMINED operational state — no fresh
         // `shortcuts run`, so the intent never blocks on a stuck invocation.
+        // #35 follow-up: a Mac with no battery is told so, not "not set up" (wave E M-6).
+        if noBattery() { return .noBattery }
         guard isSetUp() else { return .notSetUp }
         // Route through the audited engine: inherits serialization (commandInFlight), the read-verify, the
         // source tagging, and the non-blocking confirm window. Any source other than `.user` (this one

@@ -5,6 +5,18 @@ import AppKit
 /// layer (validity + per-mode template flag), and the retained 4.A SF-Symbols fallback functions.
 final class MenuBarBatteryIconTests: XCTestCase {
 
+    // #35 follow-up (the owner's pick B, 2026-12-25): a no-battery Mac's item is the plug symbol, a template image that
+    // tints with the menu bar, with its own VoiceOver words.
+    func testTheNoBatteryItemIsATemplatePlug() {
+        XCTAssertNotNil(NSImage(systemSymbolName: MenuBarBatteryIcon.noBatterySymbol, accessibilityDescription: nil),
+                        "the symbol must exist on this macOS, or the item falls back to the dashed placeholder")
+        let image = MenuBarBatteryIcon.noBatteryImage()
+        XCTAssertTrue(image.isTemplate)
+        XCTAssertGreaterThan(image.size.width, 0)
+        XCTAssertEqual(MenuBarBatteryIcon.noBatteryAccessibilityLabel, "Battery, on power, no battery")
+    }
+
+
     private func plan(_ soc: Int, charging: Bool = false, hold: Bool = false, full: Bool = false,
                       ac: Bool = false, lowPower: Bool = false, keepAwake: Bool = false,
                       interrupted: Bool = false)

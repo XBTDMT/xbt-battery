@@ -297,12 +297,16 @@ final class HelperRegistrationTests: XCTestCase {
         XCTAssertTrue(LoginItemsAutoOpen.claim(state: .requiresApproval, currentVersion: "1.2", defaults: defaults))
     }
 
-    // Wave D fix round 1 (review M-5): the stuck helper's reset command is reachable from the banner's hover.
-    func testTheStuckHelperHoverNamesTheResetCommand() {
+    // Wave D fix round 1 (review M-5), then #35 follow-up (the owner's pick B): the hover points at Settings, where the
+    // reset command is selectable and copyable, instead of carrying a command nobody can copy from a tooltip.
+    func testTheStuckHelperHoverPointsAtTheResetCommandInSettings() {
         let hover = HelperUIState.needsManualReset.hoverDetail ?? ""
         XCTAssertTrue(hover.hasPrefix(HelperUIState.needsManualReset.guidance))
-        XCTAssertTrue(hover.contains("sudo sfltool resetbtm"))
-        XCTAssertTrue(hover.contains("restart"))
+        XCTAssertTrue(hover.contains("Settings › General"))
+        XCTAssertEqual(HelperUIState.needsManualReset.resetCommand, "sudo sfltool resetbtm")
+        for state in [HelperUIState.enabled, .requiresApproval, .notRegistered, .notFound, .signatureMismatch, .untrustedLocation] {
+            XCTAssertNil(state.resetCommand, "\(state)")
+        }
         XCTAssertFalse(hover.contains("help page"))
         for state in [HelperUIState.enabled, .requiresApproval, .notRegistered, .notFound, .signatureMismatch, .untrustedLocation] {
             XCTAssertNil(state.hoverDetail, "\(state)")

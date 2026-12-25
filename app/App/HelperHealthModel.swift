@@ -137,6 +137,8 @@ struct HelperHealthNote: Equatable, Sendable {
     /// True when the in-app "Restart helper" action (an SMAppService re-register, no sudo) applies —
     /// exactly the stale-image verdicts. The `remedy` command stays as the manual fallback.
     var canRestart: Bool = false
+    /// #35 follow-up (the owner's pick B): Settings shows a "Copy command" button under the `remedy` line.
+    var canCopy: Bool = false
 }
 
 /// What one in-app restart attempt (`HelperHealthModel.restartDaemon`) found.
@@ -171,6 +173,11 @@ enum HelperHealthCopy {
         switch verdict {
         case .registrationProblem(let state):
             // Already honest per case, and already paired with the Open Login Items button.
+            // #35 follow-up: a stuck registration names its Terminal command, selectable and copyable in Settings.
+            if let command = state.resetCommand {
+                return HelperHealthNote(text: state.guidance + " If it’s still stuck, run this in Terminal, then restart again:",
+                                        remedy: command, tint: .attention, canCopy: true)
+            }
             return HelperHealthNote(text: state.guidance, remedy: nil, tint: .attention)
 
         case .unreachableStale:

@@ -172,6 +172,19 @@ final class HelperStalenessTests: XCTestCase {
         }
     }
 
+    // #35 follow-up (the owner's pick B, 2026-12-25): a stuck registration hands over its Terminal command with a Copy
+    // button; no other registration problem shows a command, and the kickstart lines get no Copy button.
+    func testAStuckRegistrationCarriesTheCopyableResetCommand() {
+        let stuck = HelperHealthCopy.note(for: .registrationProblem(.needsManualReset), lastReply: nil)
+        XCTAssertEqual(stuck.remedy, "sudo sfltool resetbtm")
+        XCTAssertTrue(stuck.canCopy)
+        XCTAssertTrue(stuck.text.hasPrefix(HelperUIState.needsManualReset.guidance))
+        let approval = HelperHealthCopy.note(for: .registrationProblem(.requiresApproval), lastReply: nil)
+        XCTAssertNil(approval.remedy)
+        XCTAssertFalse(approval.canCopy)
+        XCTAssertFalse(HelperHealthCopy.note(for: .stale, lastReply: nil).canCopy)
+    }
+
     // The three failure sentences must not be interchangeable — that identity IS the defect.
     func testTheThreeFailureStatesReadDifferently() {
         let texts = [HelperHealthVerdict.registrationProblem(.requiresApproval), .unreachableStale, .unreachable, .stale]

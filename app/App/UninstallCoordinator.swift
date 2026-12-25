@@ -123,6 +123,10 @@ final class UninstallCoordinator: ObservableObject {
         "Remove app preferences & data",
     ]
 
+    /// Step 1's title on a Mac that positively has no battery, where the limit step is skipped: it does not name a
+    /// charge limit the Mac never had (#35 follow-up, VM turn 2 N3).
+    static let noBatteryLimitTitle = "No charge limit on this Mac"
+
     // MARK: - manual-residue checklist copy (rendered by the completed panel)
     //
     // The panel's item 1. It lives HERE rather than inline in the view because it is uninstall-domain
@@ -192,6 +196,8 @@ final class UninstallCoordinator: ObservableObject {
     private let helperState: @MainActor () -> HelperUIState?
     /// Wave E, F10: where the technical error text goes (the screen gets plain words).
     private let log: (String) -> Void
+    /// #35 follow-up (VM turn 2 N3): true only on a Mac that positively has no battery (`hasNoBattery`).
+    private let noBattery: @MainActor () -> Bool
 
     init(automation: any AutomationQuiescing,
          limit: any LimitRestoring,
@@ -203,7 +209,9 @@ final class UninstallCoordinator: ObservableObject {
          residue: any AppResidueRemoving,
          helper: any HelperPreflighting,
          helperState: @escaping @MainActor () -> HelperUIState? = { nil },
+         noBattery: @escaping @MainActor () -> Bool = { false },
          log: @escaping (String) -> Void = { NSLog("battery_app: uninstall: %@", $0) }) {
+        self.noBattery = noBattery
         self.helper = helper
         self.helperState = helperState
         self.log = log
@@ -399,6 +407,9 @@ final class UninstallCoordinator: ObservableObject {
                 abortOnLimit()
                 return nil
             }
+        }
+        if restoreSkipped && noBattery() {
+            steps[0] = Step(id: 1, title: Self.noBatteryLimitTitle, status: steps[0].status)
         }
         set(1, restoreSkipped ? .skipped : .done)
         return restoreSkipped

@@ -281,12 +281,8 @@ struct BatteryPopoverView: View {
         let mA = HeroStats.drawMilliamps(onAC: s.powerSource == .ac, packRising: s.packRising,
                                          sampledMilliamps: s.amperageMilliamps,
                                          packInflowMilliamps: s.packInflowMilliamps)
-        let w = WattageReadout.compact(voltageVolts: s.voltageVolts, amperageMilliamps: mA) ?? "—"
-        switch s.powerSource {
-        case .ac: return "\(w) · power"
-        case .battery: return "\(w) · battery"
-        case .unknown: return w
-        }
+        let w = WattageReadout.compact(voltageVolts: s.voltageVolts, amperageMilliamps: mA)
+        return HeroStats.drawRowText(watts: w, source: s.powerSource, noBattery: s.hasNoBattery)
     }
 
     /// The Limit row + schedule provenance (C5): "80% · as set · next 07:30→100". Overflow order (§14-U13):
@@ -602,6 +598,7 @@ struct BatteryPopoverView: View {
         if !ChargeHonesty.bannerAlreadyCarries(status: confirm.status,
                                                prefix: engine.lastCommandSource.statusPrefix,
                                                bannerMessage: activeBanner?.hoverText),   // wave E: the full sentence
+           NowNotes.showsCommandNote(confirm.status, topUpInProgress: topUp.isInProgress),
            let command = ChargeStatusStrings.commandLabel(confirm.status) {
             let prefix = engine.lastCommandSource.statusPrefix
             items.append(NowNote(kind: .lastCommand, text: prefix + command,
@@ -609,7 +606,8 @@ struct BatteryPopoverView: View {
         }
         // B1: the calm 4-second confirmation after a permanent-degraded Set (auto-clears in BehaviorConfirm;
         // the standing truth is the "· as set" provenance tag on the hero Limit row).
-        if let confirmation = confirm.transientConfirmation {
+        // #35 follow-up: not while a Top Up runs — its own line already says the limit is at 100.
+        if !topUp.isInProgress, let confirmation = confirm.transientConfirmation {
             items.append(NowNote(kind: .lastCommand, text: confirmation))
         }
         // 4. #8: the Top Up controller's own narration (why it stopped, what it reverted to) — its ONE home.
@@ -716,7 +714,8 @@ struct BatteryPopoverView: View {
                                  powerReader: powerReader, powerAdapter: powerAdapter,
                                  keepAwakeInventory: keepAwakeInventory, keepAwake: keepAwake,
                                  appTerminator: appTerminator)
-        case .health: HealthPage(batteryLifetime: batteryLifetime, history: history, engine: engine)
+        case .health: HealthPage(batteryLifetime: batteryLifetime, history: history, engine: engine,
+                                  noBattery: monitor.snapshot.hasNoBattery)
         case .devices: DevicesPage(deviceSource: deviceSource, phoneSource: phoneSource, portSource: portSource,
                                    powerAdapter: powerAdapter, history: history)
         case .automation: AutomationPage(schedule: schedule, sleepWake: sleepWake, autoEnergy: autoEnergy,

@@ -128,7 +128,7 @@ final class PopoverBannerMapperTests: XCTestCase {
         stuck.helperHover = HelperUIState.needsManualReset.hoverDetail
         let b = PopoverBannerMapper.banner(for: stuck)
         XCTAssertEqual(b?.message, "The energy helper is stuck. Restart your Mac, then open Battery again.")
-        XCTAssertTrue(b?.hoverText.contains("sudo sfltool resetbtm") == true, b?.hoverText ?? "nil")
+        XCTAssertTrue(b?.hoverText.contains("Settings › General") == true, b?.hoverText ?? "nil")
         var plain = PopoverBannerInputs(); plain.helperAttention = true; plain.helperMessage = "Approve the energy helper."
         XCTAssertEqual(PopoverBannerMapper.banner(for: plain)?.hoverText, "Approve the energy helper.",
                        "no detail: the hover is the sentence, as before")

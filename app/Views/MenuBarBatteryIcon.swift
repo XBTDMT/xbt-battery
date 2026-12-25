@@ -276,6 +276,19 @@ enum MenuBarBatteryIcon {
     /// it tints with the menu bar.
     static let placeholderDash: [CGFloat] = [1.6, 1.4]
 
+    /// #35 follow-up (the owner's pick B, 2026-12-25, `knowledge/35b-options.html` §1): the item on a Mac that has no
+    /// battery — the SF Symbol `powerplug.fill` alone, template so it tints with the menu bar.
+    static let noBatterySymbol = "powerplug.fill"
+    static let noBatteryAccessibilityLabel = "Battery, on power, no battery"
+
+    static func noBatteryImage() -> NSImage {
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        let image = NSImage(systemSymbolName: noBatterySymbol, accessibilityDescription: noBatteryAccessibilityLabel)?
+            .withSymbolConfiguration(config) ?? placeholderImage()
+        image.isTemplate = true
+        return image
+    }
+
     static func placeholderImage(size: NSSize = canvasSize) -> NSImage {
         let image = NSImage(size: size, flipped: false) { _ in
             let W = size.width, H = size.height

@@ -90,14 +90,15 @@ final class UninstallCoordinatorTests: XCTestCase {
         restoreUnneededAfterFirstAsk: Bool? = nil,
         custodyAbsent: Bool = true,
         loginStatus: LoginStatus = .enabled,
-        helperState: HelperUIState? = nil
+        helperState: HelperUIState? = nil,
+        noBattery: Bool = false
     ) -> (UninstallCoordinator, OrderLog) {
         let (coord, log, _, _) = makeCoordinatorAndSeams(
             limitOutcomes: limitOutcomes, energyOK: energyOK, scheduleOK: scheduleOK,
             primaryDaemonError: primaryDaemonError, legacyDaemonError: legacyDaemonError, loginError: loginError,
             limitReading: limitReading, helperStatus: helperStatus, helperAnswers: helperAnswers,
             restoreUnneeded: restoreUnneeded, restoreUnneededAfterFirstAsk: restoreUnneededAfterFirstAsk,
-            custodyAbsent: custodyAbsent, loginStatus: loginStatus, helperState: helperState)
+            custodyAbsent: custodyAbsent, loginStatus: loginStatus, helperState: helperState, noBattery: noBattery)
         return (coord, log)
     }
 
@@ -117,7 +118,8 @@ final class UninstallCoordinatorTests: XCTestCase {
         restoreUnneededAfterFirstAsk: Bool? = nil,
         custodyAbsent: Bool = true,
         loginStatus: LoginStatus = .enabled,   // wave E: a login item that is on, so step 5 has one to remove
-        helperState: HelperUIState? = nil
+        helperState: HelperUIState? = nil,
+        noBattery: Bool = false
     ) -> (UninstallCoordinator, OrderLog, MockSeams, MockDaemon) {
         let log = OrderLog()
         let seams = MockSeams(log: log, limitOutcomes: limitOutcomes, energyOK: energyOK, scheduleOK: scheduleOK)
@@ -133,7 +135,7 @@ final class UninstallCoordinatorTests: XCTestCase {
             primaryDaemon: primary,
             legacyDaemon: MockDaemon(log: log, label: "daemon.legacy", error: legacyDaemonError),
             loginItem: MockLogin(log: log, status: loginStatus, error: loginError),
-            residue: seams, helper: seams, helperState: { helperState }, log: { _ in })
+            residue: seams, helper: seams, helperState: { helperState }, noBattery: { noBattery }, log: { _ in })
         return (coord, log, seams, primary)
     }
 
@@ -425,6 +427,17 @@ final class UninstallCoordinatorTests: XCTestCase {
                        "wave D, R-b: the skipped limit step shows as skipped, not ✓")
         XCTAssertEqual(coord.steps.map(\.title), UninstallCoordinator.stepTitles)
         XCTAssertEqual(coord.terminal, .completed)
+    }
+
+    func testANoBatteryMacDoesNotNameAChargeLimit() async {
+        // #35 follow-up (VM turn 2 N3): the skipped step says there is no limit here, not "Restore charge limit to 100%".
+        let (coord, _) = makeCoordinator(restoreUnneeded: true, noBattery: true)
+        await coord.run()
+        XCTAssertEqual(coord.steps[0].title, UninstallCoordinator.noBatteryLimitTitle)
+        XCTAssertEqual(coord.steps[0].status, .skipped)
+        let (withBattery, _) = makeCoordinator(restoreUnneeded: true)
+        await withBattery.run()
+        XCTAssertEqual(withBattery.steps[0].title, UninstallCoordinator.stepTitles[0])
     }
 
     func testTheReReadKeepsStepOnesAnswerWhenTheSetupStateMovesMidRun() async {

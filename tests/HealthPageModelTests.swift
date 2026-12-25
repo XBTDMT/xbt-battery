@@ -3,6 +3,13 @@ import XCTest
 /// #30 §4.5: the Health page's pure strings, pinned to the mockup's wording (§14-D16 pack values).
 final class HealthPageModelTests: XCTestCase {
 
+    func testTheUnreadChipSaysNoBatteryOnlyWhereThereIsNone() {
+        // #35 follow-up (wave E M-6).
+        XCTAssertEqual(HealthPageModel.unknownConditionLabel(noBattery: true), "No battery")
+        XCTAssertEqual(HealthPageModel.unknownConditionLabel(noBattery: false), "Unknown")
+    }
+
+
     private let la: Calendar = {
         var c = Calendar(identifier: .gregorian)
         c.timeZone = TimeZone(identifier: "America/Los_Angeles")!

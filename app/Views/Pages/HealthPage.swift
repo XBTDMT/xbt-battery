@@ -27,6 +27,8 @@ struct HealthPage: View {
     @ObservedObject var batteryLifetime: BatteryLifetimeSource
     @ObservedObject var history: HistoryStore
     @ObservedObject var engine: ChargeLimitEngine
+    /// #35 follow-up (wave E M-6): the Mac positively has no battery — the chip says so, not "Unknown".
+    var noBattery: Bool = false
 
     /// The §5 XS figures, computed off the store's rows. nil until the task has run.
     struct Figures: Equatable {
@@ -64,7 +66,7 @@ struct HealthPage: View {
     var body: some View {
         let lt = batteryLifetime.lifetime
         VStack(alignment: .leading, spacing: 0) {
-            DSPageHeader(title: "Health") { conditionChip(lt?.condition ?? "Unknown", known: lt != nil) }
+            DSPageHeader(title: "Health") { conditionChip(lt?.condition ?? HealthPageModel.unknownConditionLabel(noBattery: noBattery), known: lt != nil) }
 
             Spacer()
 
@@ -113,13 +115,13 @@ struct HealthPage: View {
         case .neutral:   DSSurface.text2
         case .attention: DSColor.attention
         }
-        return Text(known ? condition : "Unknown")
+        return Text(condition)
             .font(.system(size: 11))
             .foregroundStyle(text)
             .lineLimit(1)
             .padding(.horizontal, 8).padding(.vertical, 2)
             .background(background, in: Capsule())
-            .accessibilityLabel("Battery condition \(known ? condition : "Unknown")")
+            .accessibilityLabel(noBattery && !known ? condition : "Battery condition \(condition)")
     }
 
     /// `DSColor.healthy` blended 40 % toward white — `Color.mix` is macOS 15+, so blend the NSColor.

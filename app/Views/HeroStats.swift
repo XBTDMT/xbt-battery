@@ -94,6 +94,18 @@ enum HeroStats {
     /// Wave E, F13: the Time row on a Mac with no battery, drawing from AC.
     static let onPowerNoBattery = "On power"
 
+    /// The Draw row: "−27.8 W · battery" / "+45.2 W · power"; "—" alone while unread. #35 follow-up (VM turn 2 N2):
+    /// on a Mac that positively has no battery there is no pack figure to measure, so the row is "—", never "— · power".
+    static func drawRowText(watts: String?, source: PowerSource, noBattery: Bool) -> String {
+        if noBattery { return "—" }
+        let w = watts ?? "—"
+        switch source {
+        case .ac: return "\(w) · power"
+        case .battery: return "\(w) · battery"
+        case .unknown: return w
+        }
+    }
+
     /// #POPOVER-TREND: the current the Draw row (and the Energy page Pack row) should show. On AC while the %
     /// is rising, the pack's step-aligned inflow; with no rate yet, a live positive sample; otherwise nil
     /// (the row renders "—") — a rise is never shown as the stale negative macOS 27 frame. Everywhere else

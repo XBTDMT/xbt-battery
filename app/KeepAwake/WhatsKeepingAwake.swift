@@ -106,8 +106,13 @@ enum WhatsKeepingAwake {
 
     /// v2: the friendly display name — the curated label if the process is first-party-known, else the
     /// record's processName (its "Process Name", or proc_name(pid), or "PID N").
+    /// #35 follow-up (VM turn 2 N5): a name that did not resolve reads "A system process", not "PID 113" (the pid is
+    /// already in the row's detail).
+    static let unresolvedDisplayName = "A system process"
+
     static func displayName(for r: AssertionRecord) -> String {
-        firstPartyHints[r.processName]?.label ?? r.processName
+        if let hint = firstPartyHints[r.processName] { return hint.label }
+        return r.processName == AssertionRecord.unresolvedName(pid: r.pid) ? unresolvedDisplayName : r.processName
     }
 
     /// v2: the user-facing explanation, chosen in order: the record's HumanReadableReason if present, else

@@ -37,11 +37,13 @@ final class TopUpIntentSurface {
         case couldNotStart      // the start Set did not take (abort, nothing to climb)
         case uninstalling       // refused: an uninstall holds the automation
         case notSetUp           // charge control's shortcuts are absent or automation blocked
+        case noBattery          // #35 follow-up: the Mac positively has no battery
     }
 
     private let readinessGate: IntentReadinessGate
     private let topUp: any TopUpStarting
     private let isSetUp: @MainActor () -> Bool          // SetupFlow.isOperational, read live (already-determined)
+    private let noBattery: @MainActor () -> Bool
 
     /// #29 D-5: fired when a Top Up INTENT actually STARTS (no UI present), so the AppDelegate shows the
     /// "Topping up to 100%" HUD. Additive + intent-only — a menu / popover Top Up bypasses this surface, so
@@ -50,10 +52,12 @@ final class TopUpIntentSurface {
 
     init(readinessGate: IntentReadinessGate,
          topUp: any TopUpStarting,
-         isSetUp: @escaping @MainActor () -> Bool) {
+         isSetUp: @escaping @MainActor () -> Bool,
+         noBattery: @escaping @MainActor () -> Bool = { false }) {
         self.readinessGate = readinessGate
         self.topUp = topUp
         self.isSetUp = isSetUp
+        self.noBattery = noBattery
     }
 
     /// Start a one-shot top up through the audited controller (sec 10), in the same order as the charge
@@ -61,6 +65,7 @@ final class TopUpIntentSurface {
     /// no-op), then the already-determined setup state, then route. Reports the START outcome only.
     func requestTopUp() async -> TopUpIntentResult {
         guard await readinessGate.awaitReady() else { return .notReady }   // bounded; never a silent no-op
+        if noBattery() { return .noBattery }                               // #35 follow-up: said as it is
         guard isSetUp() else { return .notSetUp }                          // already-determined state, no fresh shortcuts run
         switch await topUp.topUp() {
         case .started:           onStarted?(); return .started

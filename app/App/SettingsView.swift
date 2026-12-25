@@ -106,7 +106,9 @@ struct SettingsView: View {
             Section {
                 Toggle("Launch at login", isOn: Binding(get: { loginItem.isOn },
                                                         set: { loginItem.setEnabled($0) }))
-                Text("Battery starts automatically and keeps your charge limit active.")
+                // #35 follow-up (VM turn 2 N3): a Mac with no battery has no charge limit to keep.
+                Text(monitor.snapshot.hasNoBattery ? "Battery starts automatically."
+                                                   : "Battery starts automatically and keeps your charge limit active.")
                     .font(DSType.caption).foregroundStyle(DSColor.textSecondary)
                 if loginItem.needsApproval {
                     Text("Needs approval in System Settings → General → Login Items.")
@@ -273,6 +275,13 @@ struct SettingsView: View {
                 .font(DSType.mono).foregroundStyle(DSColor.textPrimary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+            if note.canCopy {
+                // #35 follow-up (the owner's pick B, 2026-12-25): one click instead of selecting by hand.
+                Button("Copy command") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(remedy, forType: .string)
+                }
+            }
         }
 
         if note.canRestart {
@@ -331,8 +340,11 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var scheduleControls: some View {
-        Toggle("Enabled", isOn: Binding(get: { schedule.config.enabled },
-                                        set: { schedule.setEnabled($0) }))
+        // #35 follow-up (VM turn 2 N4): the switch dims when disabled, its label did not — the label follows it.
+        Toggle(isOn: Binding(get: { schedule.config.enabled },
+                             set: { schedule.setEnabled($0) })) {
+            Text("Enabled").foregroundStyle(monitor.snapshot.hasNoBattery ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
+        }
             .toggleStyle(.switch).controlSize(.mini)
         if schedule.config.enabled {
             // 4.I: degraded mode widens the S-N3 blindness window — say so, once, quietly.

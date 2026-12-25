@@ -15,6 +15,15 @@ final class NowNotesTests: XCTestCase {
 
     // MARK: 0 / 1 / many
 
+    func testTheNoCapNoteStandsDownWhileATopUpRuns() {
+        // #35 follow-up: the Top Up line already says the limit is at 100.
+        XCTAssertFalse(NowNotes.showsCommandNote(.requestedNoCapToHold, topUpInProgress: true))
+        XCTAssertTrue(NowNotes.showsCommandNote(.requestedNoCapToHold, topUpInProgress: false))
+        XCTAssertTrue(NowNotes.showsCommandNote(.error(.limitMismatchAfterSet), topUpInProgress: true),
+                      "a failure is never hidden by a Top Up")
+        XCTAssertTrue(NowNotes.showsCommandNote(.confirming, topUpInProgress: true))
+    }
+
     func testNoNotesRendersNothing() {
         XCTAssertNil(NowNotes.summary([]))
     }

@@ -119,12 +119,19 @@ public enum HelperUIState: Equatable, Sendable {
         }
     }
 
+    /// #35 follow-up (the owner's pick B, 2026-12-25, `knowledge/35b-options.html` §2): the one Terminal command a stuck
+    /// background-item list needs, shown selectable with a Copy button in Settings › General. nil = no command.
+    public var resetCommand: String? {
+        if case .needsManualReset = self { return "sudo sfltool resetbtm" }
+        return nil
+    }
+
     /// The banner's hover text where the screen sentence leaves out a fix the user may still need (wave D fix round 1,
     /// review M-5): the stuck helper's reset command, so it is reachable without the log. nil = the sentence is all.
     public var hoverDetail: String? {
         switch self {
         case .needsManualReset:
-            return guidance + " If it's still stuck, run sudo sfltool resetbtm in Terminal, then restart your Mac again."
+            return guidance + " If it's still stuck, the reset command is in Battery Settings › General."
         case .enabled, .requiresApproval, .notRegistered, .notFound, .signatureMismatch, .untrustedLocation: return nil
         }
     }

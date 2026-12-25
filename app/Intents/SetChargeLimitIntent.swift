@@ -27,6 +27,7 @@ enum SetChargeLimitIntentError: Swift.Error, CustomLocalizedStringResourceConver
     case notSetUp
     case notReady
     case couldNotConfirm(Int)   // the target percent
+    case noBattery
 
     var localizedStringResource: LocalizedStringResource {
         switch self {
@@ -36,6 +37,8 @@ enum SetChargeLimitIntentError: Swift.Error, CustomLocalizedStringResourceConver
             return "Battery isn't ready yet. Open Battery, then run this again."
         case .couldNotConfirm(let pct):
             return "Couldn't confirm the charge limit changed to \(pct)%. Open Battery to check."
+        case .noBattery:
+            return "This Mac has no battery, so there is no charge limit to set."
         }
     }
 }
@@ -91,6 +94,8 @@ struct SetChargeLimitIntent: AppIntent, ForegroundContinuableIntent {
             throw SetChargeLimitIntentError.notReady
         case .couldNotConfirm:
             throw SetChargeLimitIntentError.couldNotConfirm(limit.rawValue)
+        case .noBattery:
+            throw SetChargeLimitIntentError.noBattery
         }
     }
 }

@@ -38,6 +38,15 @@ final class ChargeControlIntentSurfaceTests: XCTestCase {
 
     // MARK: - routing
 
+    func testANoBatteryMacIsToldSoNotNotSetUp() async {
+        // #35 follow-up (wave E M-6): no battery is its own answer, ahead of "not set up".
+        let gate = IntentReadinessGate(timeout: .milliseconds(50)); gate.settle()
+        let setter = MockSetter()
+        let surface = ChargeControlIntentSurface(setter: setter, isSetUp: { false }, noBattery: { true }, readinessGate: gate)
+        let result = await surface.setLimit(80)
+        XCTAssertEqual(result, .noBattery)
+    }
+
     func testSetRoutesToUserSetLimitWithAppIntentSource() async {
         let setter = MockSetter()
         let surface = makeSurface(setter: setter, setUp: true, settled: true)

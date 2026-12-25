@@ -139,6 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setter: engine,
         // Fix round 2 (I-2r): no Set from Shortcuts / Siri / Spotlight on a Mac that positively has no battery.
         isSetUp: { [weak self] in self?.chargeControlOperational ?? false },
+        noBattery: { [weak self] in self?.monitor.snapshot.hasNoBattery ?? false },   // #35 follow-up
         readinessGate: intentReadinessGate)
     /// Fix round 2 (review-E-fix1 I-2r): charge control can act — setup is operational AND the Mac is not one that
     /// positively has no battery. Unread presence keeps today's behaviour. Gates the intents and the Top Up resume.
@@ -157,7 +158,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var topUpIntentSurface = TopUpIntentSurface(
         readinessGate: intentReadinessGate,
         topUp: topUpController,
-        isSetUp: { [weak self] in self?.chargeControlOperational ?? false })   // fix round 2 (I-2r)
+        isSetUp: { [weak self] in self?.chargeControlOperational ?? false },   // fix round 2 (I-2r)
+        noBattery: { [weak self] in self?.monitor.snapshot.hasNoBattery ?? false })   // #35 follow-up
     // Phase 5 #17 Pass 2: the Energy-Mode App Intents surface. Routes a set through the LIVE
     // EnergyModeController, writing the ACTIVE per-source scope resolved LIVE from the snapshot (the picker's
     // (powerSource == .ac) ? .charger : .battery, so the set lands on the profile in use — the HARD SAFETY
@@ -248,7 +250,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         loginItem: LiveLoginItemService(),
         residue: LiveAppResidueRemoving(),
         helper: helperClient,
-        helperState: { [weak self] in self?.helperHealth.registration })   // wave E, F9: the stop names the cause
+        helperState: { [weak self] in self?.helperHealth.registration },   // wave E, F9: the stop names the cause
+        noBattery: { [weak self] in self?.monitor.snapshot.hasNoBattery ?? false })   // #35 follow-up, N3
     private var lastSnapshot: BatterySnapshot?   // #13: last render input, for an immediate settings-driven rerender
 
     /// ENERGY (audit A2) — the render-input gate. The KEY itself now lives in
@@ -947,6 +950,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 : nil
             // ACCESSIBILITY — icon-only / %-only must still announce charge honestly.
             button.setAccessibilityLabel("Battery \(pct)%")
+        } else if snapshot.hasNoBattery {
+            // #35 follow-up (the owner's pick B, 2026-12-25): a Mac that positively has no battery shows a plug alone,
+            // not the "waiting for a reading" placeholder it would keep for good. An unread battery keeps the dashes.
+            syncGlyphAnimation(active: false)
+            lastGlyphKey = nil
+            button.title = ""
+            button.image = MenuBarBatteryIcon.noBatteryImage()
+            button.setAccessibilityLabel(MenuBarBatteryIcon.noBatteryAccessibilityLabel)
         } else {
             syncGlyphAnimation(active: false)          // no charge reading → nothing to animate
             lastGlyphKey = nil                         // A2: the placeholder is not a keyed render
@@ -1426,17 +1437,20 @@ struct UninstallSettingsView: View {
             .sheet(isPresented: $showConfirm) { confirmSheet }
     }
 
+    /// One bullet with its text wrapping beside it, never back under the "•" (wave E F12; #35 follow-up N1).
+    private func bulletRow(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text("•")
+            Text(text).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private var confirmSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Uninstall Battery?").font(.headline)
             Text("Battery will, in order:").font(.callout)
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(coordinator.steps) { step in
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text("•")
-                        Text(step.title).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+                ForEach(coordinator.steps) { step in bulletRow(step.title) }
             }
             .font(.callout)
             HStack {
@@ -1469,12 +1483,13 @@ struct UninstallSettingsView: View {
             Label("Uninstall stopped — Battery is still installed", systemImage: "exclamationmark.octagon.fill")
                 .foregroundStyle(.orange).font(.callout.weight(.semibold))
             Text(reason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            // Wave D fix round 1 (review I-1): every stop says "then try again" — this is that click. It starts the
-            // same ordered run from the top (the user confirmed it once already).
+            // Wave D fix round 1 (review I-1): every stop says "then try again" — this is that click. It resets the
+            // run to its start and asks again with the same confirm sheet (#35 follow-up: a destructive run never
+            // restarts on one click); Cancel there leaves the flow at its start.
             if coordinator.canTryAgain {
                 Button {
                     coordinator.tryAgain()
-                    Task { await coordinator.run() }
+                    showConfirm = true
                 } label: {
                     Text("Try again").foregroundStyle(DSColor.accent).contentShape(Rectangle())
                 }
@@ -1509,8 +1524,9 @@ struct UninstallSettingsView: View {
                 // Wave D, R-a: what the "Uninstall anyway" route could not restore, in plain words.
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Battery couldn’t restore:").font(.subheadline)
-                    ForEach(coordinator.notRestored, id: \.self) { Text("•  \($0)") }
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    // #35 follow-up (VM turn 2 N1): the same hanging-indent row as the confirm sheet.
+                    ForEach(coordinator.notRestored, id: \.self) { bulletRow($0) }
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             Text("A few things are yours to finish by hand:").font(.subheadline)
